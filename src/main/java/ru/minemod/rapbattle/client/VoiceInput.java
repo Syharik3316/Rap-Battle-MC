@@ -1,0 +1,378 @@
+package ru.minemod.rapbattle.client;
+
+import com.google.gson.JsonParser;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import ru.minemod.rapbattle.BattleTimeline;
+import javax.sound.sampled.AudioFileFormat;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioInputStream;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.LineUnavailableException;
+import javax.sound.sampled.Mixer;
+import javax.sound.sampled.TargetDataLine;
+import ru.minemod.rapbattle.RapSettings;
+
+public final class VoiceInput implements AutoCloseable {
+    private static final AudioFormat FORMAT = new AudioFormat(VoiceMeter.RATE, 16, 1, true, false);
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
+    public record TakeResult(String transcript, int voice, int rhythm, int rhymeHits) {}
+    private static final TakeResult SILENCE = new TakeResult("", 0, 0, 0);
+    private final Map<Integer, Take> takes = new HashMap<>();
+    private final ExecutorService recognizers = Executors.newFixedThreadPool(3, task -> {
+        Thread thread = new Thread(task, "Rap Battle transcription");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final ExecutorService previews = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "Rap Battle live captions");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private Future<?> previewJob;
+    private Take current;
+    private Thread capture;
+    private volatile TargetDataLine device;
+    private volatile boolean closed;
+    private volatile String micStatus = "Микрофон готовится";
+
+    private static final class Take {
+        final long start;
+        final long end;
+        final VoiceMeter meter;
+        final CompletableFuture<TakeResult> result = new CompletableFuture<>();
+        ByteArrayOutputStream pcm;
+        boolean sealed;
+        final boolean local;
+        final long barNanos;
+        boolean captionsRequested;
+        long nextPreview;
+        String partialVerse = "";
+        Take(long start, long end, int bpm) {
+            this.start = start;
+            this.end = end;
+            meter = new VoiceMeter(start, end, bpm);
+            if (transcriptionConfigured()) pcm = new ByteArrayOutputStream();
+            local = pcm != null && RapSettings.get("voice.mode", "off").equals("local");
+            barNanos = 240_000_000_000L / Math.max(1, bpm);
+            nextPreview = start + Math.max(TimeUnit.SECONDS.toNanos(2), barNanos);
+        }
+
+        TakeResult acoustic(long now) {
+            VoiceMeter.Score score = meter.score(now);
+            return new TakeResult("", score.voice(), score.rhythm(), meter.rhymes(now).hits());
+        }
+    }
+
+    private static boolean transcriptionConfigured() {
+        return switch (RapSettings.get("voice.mode", "off")) {
+            case "api" -> !RapSettings.get("voice.endpoint", "").isEmpty();
+            case "local" -> !RapSettings.get("voice.executable", "").isEmpty()
+                    && !RapSettings.get("voice.modelPath", "").isEmpty();
+            default -> false;
+        };
+    }
+
+    public synchronized void prepare() {
+        if (closed || capture != null) return;
+        capture = new Thread(this::readMicrophone, "Rap Battle microphone");
+        // Java Sound discovers installed mixer providers through the context loader.
+        // A Forge module layer can hide providers installed on the game's JVM class path.
+        capture.setContextClassLoader(ClassLoader.getSystemClassLoader());
+        capture.setDaemon(true);
+        capture.start();
+    }
+
+    public synchronized void startTake(int round, long startNano, long endNano, int bpm) {
+        if (closed || takes.containsKey(round)) return;
+        endTake();
+        Take take = new Take(startNano, endNano, bpm);
+        current = take;
+        takes.put(round, take);
+        prepare();
+        long remaining = endNano - System.nanoTime();
+        if (remaining <= 0) {
+            endTake();
+        } else {
+            // Finalise even if the device disappears or Minecraft stops rendering frames.
+            CompletableFuture.delayedExecutor(remaining + VoiceMeter.FRAME_NS, TimeUnit.NANOSECONDS).execute(() -> {
+                synchronized (this) {
+                    if (current == take && !closed) endTake();
+                }
+            });
+        }
+    }
+
+    public synchronized int cold(int round, long now) {
+        Take take = takes.get(round);
+        if (take == null || now < take.start) return 0;
+        var score = take.meter.score(now);
+        var rhymes = take.meter.rhymes(now);
+        int delivery = BattleTimeline.delivery(score.voice(), score.rhythm(), rhymes.hits(), rhymes.checked());
+        return (int) Math.round(delivery * Math.min(1, (now - take.start) / 650_000_000.0));
+    }
+
+    synchronized RhymeTiming.Marks rhymes(int round, long now) {
+        Take take = takes.get(round);
+        return take == null ? RhymeTiming.Marks.NONE : take.meter.rhymes(now);
+    }
+
+    public synchronized float[] levels() {
+        return current == null ? new float[VoiceMeter.LEVELS] : current.meter.levels(System.nanoTime());
+    }
+
+    public String status() { return micStatus; }
+
+    /** Words actually recognised in this take. Timing within individual lines is unknown. */
+    public synchronized String heardVerse(int round) {
+        Take t = takes.get(round);
+        if (t == null) return "";
+        t.captionsRequested = true;
+        TakeResult result = t.result.getNow(null);
+        return result != null && !result.transcript().isBlank() ? result.transcript() : t.partialVerse;
+    }
+
+    public synchronized CompletableFuture<TakeResult> result(int round) {
+        Take t = takes.get(round);
+        return t == null ? CompletableFuture.completedFuture(SILENCE) : t.result;
+    }
+
+    public synchronized TakeResult acousticResult(int round) {
+        Take t = takes.get(round);
+        return t == null ? SILENCE : t.acoustic(t.sealed ? t.end : System.nanoTime());
+    }
+
+    public synchronized void endTake() {
+        Take t = current;
+        if (t == null || t.sealed) return;
+        t.sealed = true;
+        if (previewJob != null) {
+            previewJob.cancel(true);
+            previewJob = null;
+        }
+        TakeResult fallback = t.acoustic(t.end);
+        if (closed || t.pcm == null || !t.meter.canTranscribe()) {
+            t.pcm = null;
+            t.result.complete(fallback);
+            return;
+        }
+        byte[] pcm = t.pcm.toByteArray();
+        t.pcm = null;
+        Future<?> job = recognizers.submit(() -> {
+            try {
+                byte[] wav = wave(pcm);
+                String verse = clean(t.local ? local(wav, false) : api(wav));
+                t.result.complete(new TakeResult(verse, fallback.voice, fallback.rhythm, fallback.rhymeHits));
+            } catch (Exception error) {
+                if (!closed && micStatus.equals("Микрофон включён")) {
+                    micStatus = "Подача учтена · распознавание недоступно";
+                }
+                t.result.complete(fallback);
+            }
+        });
+        CompletableFuture.delayedExecutor(15, TimeUnit.SECONDS).execute(() -> {
+            if (t.result.complete(fallback)) job.cancel(true);
+        });
+    }
+
+    // Called with this object's lock. Preview the accumulated audio rather than guessing line boundaries.
+    private void preview(Take t, long now) {
+        if (!t.local || !t.captionsRequested || now < t.nextPreview || now + TimeUnit.SECONDS.toNanos(1) >= t.end
+                || !t.meter.canTranscribe() || (previewJob != null && !previewJob.isDone())) return;
+        byte[] prefix = t.pcm.toByteArray();
+        t.nextPreview = now + 2 * t.barNanos;
+        previewJob = previews.submit(() -> {
+            try {
+                String verse = clean(local(wave(prefix), true));
+                synchronized (this) {
+                    if (!closed && current == t && !t.sealed && !verse.isBlank()) t.partialVerse = verse;
+                }
+            } catch (Exception ignored) {
+                // The independent final recognition still receives the complete take.
+            }
+        });
+    }
+
+    private static String clean(String text) {
+        String verse = text.strip().replaceAll("\\s+", " ");
+        return verse.substring(0, Math.min(384, verse.length()));
+    }
+
+    private static byte[] wave(byte[] pcm) throws IOException {
+        try (AudioInputStream audio = new AudioInputStream(new ByteArrayInputStream(pcm), FORMAT, pcm.length / 2);
+             ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+            AudioSystem.write(audio, AudioFileFormat.Type.WAVE, bytes);
+            return bytes.toByteArray();
+        }
+    }
+
+    private static TargetDataLine openMicrophone() throws LineUnavailableException {
+        String selection = RapSettings.get("voice.device", "").toLowerCase(java.util.Locale.ROOT);
+        Mixer.Info chosen = null;
+        if (!selection.isEmpty()) {
+            for (Mixer.Info info : AudioSystem.getMixerInfo()) {
+                if (info.getName().toLowerCase(java.util.Locale.ROOT).contains(selection)
+                        && AudioSystem.getMixer(info).getTargetLineInfo().length > 0) {
+                    chosen = info;
+                    break;
+                }
+            }
+            if (chosen == null) throw new LineUnavailableException("Selected input not found");
+        }
+        for (int rate : new int[]{VoiceMeter.RATE, 48000, 44100}) {
+            for (int channels : new int[]{1, 2}) {
+                AudioFormat format = new AudioFormat(rate, 16, channels, true, false);
+                TargetDataLine line = null;
+                try {
+                    line = chosen == null ? AudioSystem.getTargetDataLine(format) : AudioSystem.getTargetDataLine(format, chosen);
+                    line.open(format, rate * format.getFrameSize() / 5);
+                    return line;
+                } catch (IllegalArgumentException | LineUnavailableException unavailable) {
+                    if (line != null) line.close();
+                }
+            }
+        }
+        throw new LineUnavailableException("PCM input unavailable");
+    }
+
+    private void readMicrophone() {
+        try (TargetDataLine line = openMicrophone()) {
+            device = line;
+            if (closed) return;
+            AudioFormat format = line.getFormat();
+            int rate = (int) format.getSampleRate();
+            int stride = format.getFrameSize();
+            byte[] raw = new byte[rate / 50 * stride];
+            short[] mono = new short[VoiceMeter.FRAME];
+            line.start();
+            micStatus = "Микрофон включён";
+            while (!closed) {
+                if (line.read(raw, 0, raw.length) != raw.length) break;
+                // Account for buffered samples when the capture thread was scheduled late.
+                long end = System.nanoTime() - (long) line.available() * 1_000_000_000L / (rate * stride);
+                synchronized (this) {
+                    Take t = current;
+                    long begin = end - VoiceMeter.FRAME_NS;
+                    if (t == null || t.sealed || end <= t.start || closed) continue;
+                    if (begin < t.end) {
+                        int from = boundary(t.start - begin);
+                        int to = boundary(t.end - begin);
+                        for (int i = from; i < to; i++) {
+                            int pos = i * (rate / 50) / VoiceMeter.FRAME * stride;
+                            int left = (raw[pos] & 255) | raw[pos + 1] << 8;
+                            int value = stride == 2 ? left : (left + ((raw[pos + 2] & 255) | raw[pos + 3] << 8)) / 2;
+                            mono[i] = (short) value;
+                            if (t.pcm != null) {
+                                t.pcm.write(value);
+                                t.pcm.write(value >> 8);
+                            }
+                        }
+                        t.meter.frame(mono, from, to - from, begin + from * 1_000_000_000L / VoiceMeter.RATE);
+                        preview(t, end);
+                    }
+                    if (end >= t.end) endTake();
+                }
+            }
+            if (!closed) micStatus = "Микрофон отключён";
+        } catch (RuntimeException | LineUnavailableException error) {
+            if (!closed) {
+                micStatus = "Микрофон недоступен";
+                java.util.logging.Logger.getLogger("rapbattle").log(
+                        java.util.logging.Level.WARNING, "Could not open Minecraft microphone", error);
+            }
+        } finally {
+            device = null;
+        }
+    }
+
+    private static int boundary(long delta) {
+        if (delta <= 0) return 0;
+        if (delta >= VoiceMeter.FRAME_NS) return VoiceMeter.FRAME;
+        return (int) ((delta * VoiceMeter.RATE + 999_999_999L) / 1_000_000_000L);
+    }
+
+    @Override public void close() {
+        TargetDataLine line;
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            if (capture != null) capture.interrupt();
+            for (Take t : takes.values()) {
+                t.pcm = null;
+                t.sealed = true;
+                t.result.complete(t.acoustic(t.end));
+            }
+            recognizers.shutdownNow();
+            previews.shutdownNow();
+            line = device;
+        }
+        if (line != null) line.close();
+    }
+
+    private static String local(byte[] wav, boolean preview) throws Exception {
+        Path recording = Files.createTempFile("rapbattle-", ".wav");
+        Path result = Path.of(recording + ".txt");
+        Process recognizer = null;
+        try {
+            Files.write(recording, wav);
+            ProcessBuilder command = new ProcessBuilder(RapSettings.get("voice.executable", ""), "-m",
+                    RapSettings.get("voice.modelPath", ""), "-f", recording.toString(), "-l", "ru",
+                    "-otxt", "-of", recording.toString(), "-t", "4", "-nt");
+            if (preview) {
+                // Whisper uses 50 audio context positions per second. Keep headroom for short phrases.
+                int context = Math.max(512, Math.min(1500, wav.length / 640 + 128));
+                command.command().addAll(java.util.List.of("-bs", "1", "-bo", "1", "-nf", "-ac", Integer.toString(context)));
+            }
+            recognizer = command.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if (!recognizer.waitFor(14, TimeUnit.SECONDS) || recognizer.exitValue() != 0) {
+                throw new IOException("whisper.cpp");
+            }
+            return Files.readString(result, StandardCharsets.UTF_8);
+        } finally {
+            if (recognizer != null && recognizer.isAlive()) recognizer.destroyForcibly().onExit().join();
+            Files.deleteIfExists(result);
+            Files.deleteIfExists(recording);
+        }
+    }
+
+    private static String api(byte[] wav) throws Exception {
+        String boundary = UUID.randomUUID().toString();
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        String model = RapSettings.get("voice.model", "whisper-1").replaceAll("[\\r\\n]", "");
+        String fields = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"
+                + model + "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nru\r\n--"
+                + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"verse.wav\"\r\n"
+                + "Content-Type: audio/wav\r\n\r\n";
+        body.write(fields.getBytes(StandardCharsets.UTF_8));
+        body.write(wav);
+        body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII));
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(RapSettings.get("voice.endpoint", "")))
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary).timeout(Duration.ofSeconds(14));
+        String key = RapSettings.secret("voice.keyEnv", "RAPBATTLE_VOICE_KEY");
+        if (!key.isEmpty()) request.header("Authorization", "Bearer " + key);
+        HttpResponse<String> reply = HTTP.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (reply.statusCode() / 100 != 2) throw new IOException("HTTP " + reply.statusCode());
+        return JsonParser.parseString(reply.body()).getAsJsonObject().get("text").getAsString();
+    }
+}
+
+

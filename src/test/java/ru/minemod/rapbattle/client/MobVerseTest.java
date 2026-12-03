@@ -1,0 +1,42 @@
+package ru.minemod.rapbattle.client;
+
+import java.util.List;
+import java.util.UUID;
+import ru.minemod.rapbattle.BattleTimeline;
+
+public final class MobVerseTest {
+    public static void main(String[] args) {
+        String text = "Эй, MC! Я из снега сделал ледяной микрофон.";
+        var line = MobVerse.parse(text).lines().get(0);
+        require(line.text().equals(text), "The displayed text preserves punctuation.");
+        require(line.cells().get(3).equals("микрофон"), "The last cell holds the rhyme.");
+        List<String> expected = List.of("Эй", "MC", "Я", "из", "снега", "сделал", "ледяной", "микрофон");
+        require(line.words().stream().map(word -> text.substring(word.start(), word.end())).toList().equals(expected),
+            "All words are scheduled in the original order.");
+        int index = 0;
+        double previous = -1;
+        double fastestTick = .05 * 180 / 60;
+        for (var word : line.words()) {
+            double beat = word.beat();
+            require(beat - previous > fastestTick, "Each word has room for a client tick at the fastest BPM.");
+            require(line.wordAt(beat) == index && line.wordAt(beat - .001) == index - 1, "Word start is exact.");
+            previous = beat;
+            index++;
+        }
+        require(previous == 3 && line.wordAt(3.99) == expected.size() - 1, "The rhyme lands on beat four.");
+        require(MobVerse.parse("Голос!").lines().get(0).wordAt(3) == 0, "A one-word line keeps its rhyme.");
+
+        for (int tier = 1; tier <= 3; tier++) {
+            var tracks = new java.util.HashSet<String>();
+            for (int seed = 0; seed < 100; seed++) tracks.add(BattleTimeline.trackId(new UUID(0, seed), tier));
+            require(tracks.size() == (tier == 1 ? 5 : 4), "Each tier has its own rotation.");
+        }
+        require(BattleTimeline.degrees(0) == 30 && BattleTimeline.degrees(50) == -15
+            && BattleTimeline.degrees(100) == -60, "Hot, frost threshold, and cold match the thermometer scale.");
+        System.out.println("Word timing, tier track rotation, and frost threshold passed.");
+    }
+
+    private static void require(boolean valid, String message) {
+        if (!valid) throw new AssertionError(message);
+    }
+}

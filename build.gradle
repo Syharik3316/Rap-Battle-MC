@@ -1,0 +1,37 @@
+plugins {
+    id 'net.minecraftforge.gradle' version '6.0.42'
+}
+
+group = 'ru.minemod.rapbattle'
+version = '1.4.0'
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.20.1-47.4.28'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('META-INF/mods.toml') {
+        expand version: project.version
+    }
+}
+
+jar.finalizedBy('reobfJar')
+
+['client.VoiceMeterTest', 'client.VoiceInputTest', 'client.MobVerseTest', 'RhymeDeckTest', 'JudgeTest'].each { testClass ->
+    def verify = tasks.register("run${testClass.tokenize('.').last()}", JavaExec) {
+        dependsOn testClasses
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = "ru.minemod.rapbattle.${testClass}"
+    }
+    check.dependsOn verify
+}
