@@ -33,6 +33,8 @@ public final class BattleClient {
                 mob.lookAt(EntityAnchorArgument.Anchor.EYES, client.player.getEyePosition());
                 mob.setYBodyRot(mob.getYRot());
                 mob.setYHeadRot(mob.getYRot());
+                mob.yRotO = mob.getYRot();
+                mob.xRotO = mob.getXRot();
                 mob.yBodyRotO = mob.yBodyRot;
                 mob.yHeadRotO = mob.yHeadRot;
             }

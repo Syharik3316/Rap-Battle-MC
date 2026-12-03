@@ -1,0 +1,23 @@
+{
+  "parent": "rapbattle:four_beats",
+  "display": {
+    "icon": {
+      "item": "minecraft:blue_ice"
+    },
+    "title": {
+      "text": "Бит ушёл в минус"
+    },
+    "description": {
+      "text": "Победи с итоговой температурой −30° или холоднее."
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "battle": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

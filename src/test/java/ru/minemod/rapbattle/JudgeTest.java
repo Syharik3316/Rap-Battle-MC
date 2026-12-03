@@ -12,21 +12,32 @@ public final class JudgeTest {
                 + "judge.model=fixture-model\nvoice.device=Test mic\n");
             RapSettings.load(temp);
             var old = RapSettings.judgeProfile();
-            require(old.mode() == JudgeProfile.Mode.BALANCED && old.connection() == JudgeProfile.Connection.LOCAL,
+            require(old.mode() == JudgeProfile.Mode.BALANCED && old.connection() == JudgeProfile.Connection.LOCAL
+                    && old.criticism() == JudgeProfile.Criticism.STANDARD,
                 "Existing Ollama config should migrate to Balanced.");
             var base = new JudgeProfile(JudgeProfile.Mode.BALANCED, JudgeProfile.Connection.OPENAI,
-                "https://example.test/v1/", "fixture", "TEST_JUDGE_KEY");
+                "https://example.test/v1/", "fixture", "TEST_JUDGE_KEY", JudgeProfile.Criticism.STANDARD);
             require(base.address().getPath().equals("/v1/chat/completions"), "Complete a common OpenAI base URL.");
             var custom = new JudgeProfile(JudgeProfile.Mode.ACCURATE, JudgeProfile.Connection.ANTHROPIC,
-                "https://example.test/judge", "fixture", "TEST_JUDGE_KEY");
-            RapSettings.saveJudge(custom, "session-fixture");
-            require(RapSettings.judgeAccess().key().equals("session-fixture")
-                && !Files.readString(path).contains("session-fixture"), "Entered keys are session-only.");
+                "https://example.test/judge", "fixture", "TEST_JUDGE_KEY", JudgeProfile.Criticism.EXTREME);
+            RapSettings.saveJudge(custom, "saved-fixture");
+            if (com.sun.jna.Platform.isWindows()) {
+                require(!Files.readString(path).contains("saved-fixture"), "Protect the stored key with Windows DPAPI.");
+            } else {
+                require(Files.getPosixFilePermissions(path).equals(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")),
+                    "Limit settings with credentials to the local user.");
+            }
             RapSettings.load(temp);
+            require(RapSettings.judgeAccess().key().equals("saved-fixture") && RapSettings.savedJudgeKey(base).isEmpty(),
+                "Reload the key only for its saved provider and URL.");
             require(RapSettings.judgeProfile().equals(custom) && RapSettings.get("voice.device", "").equals("Test mic"),
                 "Settings must round trip without dropping the microphone configuration.");
             RapSettings.saveJudge(new JudgeProfile(JudgeProfile.Mode.RULES, custom.connection(),
-                custom.endpoint(), custom.model(), custom.keyEnv()), "");
+                custom.endpoint(), custom.model(), custom.keyEnv(), JudgeProfile.Criticism.STANDARD), "");
+            RapSettings.load(temp);
+            require(RapSettings.savedJudgeKey(custom).isEmpty() && !Files.readString(path).contains("judge.savedKey"),
+                "Clearing the key also removes its persisted value.");
+            verifyLlmRequests();
 
             for (String line : List.of("е е коса коса", "коса скала зола гитара коса скала зола гитара коса скала зола гитара",
                     "снежок порог вокзал металл")) {
@@ -50,6 +61,44 @@ public final class JudgeTest {
             Files.deleteIfExists(temp);
         }
         System.out.println("Judge settings migration and fallback repetition, cue-only, and no-transcript cases passed.");
+    }
+
+    private static void verifyLlmRequests() throws Exception {
+        var fixture = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var received = new java.util.concurrent.atomic.AtomicReference<com.google.gson.JsonObject>();
+        String quote = "у крипера фитиль в отпуске";
+        String verdict = "{\"winner\":\"player\",\"reason\":\"Панч в долю\",\"quote\":\"" + quote + "\",\"roast\":\"Фитиль взял отгул\"}";
+        fixture.createContext("/", exchange -> {
+            try (exchange) {
+                received.set(com.google.gson.JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject());
+                String json = new com.google.gson.Gson().toJson(verdict);
+                boolean anthropic = exchange.getRequestURI().getPath().endsWith("/messages");
+                byte[] reply = (anthropic ? "{\"content\":[{\"type\":\"text\",\"text\":" + json + "}]}"
+                    : "{\"choices\":[{\"message\":{\"content\":" + json + "}}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, reply.length);
+                exchange.getResponseBody().write(reply);
+            }
+        });
+        fixture.start();
+        try {
+            for (var connection : JudgeProfile.Connection.values()) {
+                for (var criticism : JudgeProfile.Criticism.values()) {
+                    var profile = new JudgeProfile(JudgeProfile.Mode.FAST, connection,
+                        "http://127.0.0.1:" + fixture.getAddress().getPort(), "fixture", "", criticism);
+                    var takes = List.of(new BattleNetwork.Take(quote, 88, 82, 2));
+                    var result = BattleJudge.judge(new RapSettings.JudgeAccess(profile, ""), "Крипер",
+                        List.of("фитиль"), List.of("куплет"), List.of(List.of("", "", "", "")), takes).join();
+                    var payload = received.get();
+                    String system = connection == JudgeProfile.Connection.ANTHROPIC ? payload.get("system").getAsString()
+                        : payload.getAsJsonArray("messages").get(0).getAsJsonObject().get("content").getAsString();
+                    require(system.contains(criticism.rubric()) && result.llm() && result.playerWon()
+                        && result.quote().equals(quote), "Send the selected rubric and display the actual model quote.");
+                }
+            }
+        } finally {
+            fixture.stop(0);
+        }
     }
 
     private static BattleJudge.Verdict evaluate(String text, int voice, int rhythm, int hits) {

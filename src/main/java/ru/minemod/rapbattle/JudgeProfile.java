@@ -3,7 +3,36 @@ package ru.minemod.rapbattle;
 import java.net.URI;
 import java.util.Locale;
 
-public record JudgeProfile(Mode mode, Connection connection, String endpoint, String model, String keyEnv) {
+public record JudgeProfile(Mode mode, Connection connection, String endpoint, String model, String keyEnv, Criticism criticism) {
+    public enum Criticism {
+        BEGINNER("Простой", "Первый выход к микрофону.",
+            "Игрок впервые фристайлит, а моб репетировал сколько хотел. Отдай победу за любую слышимую попытку зачитать или попасть в бит. Проигрыш здесь только за фактическое отсутствие выступления: ни слов, ни попаданий."),
+        EASY("Лёгкий", "Достаточно одной понятной шутки.",
+            "Слегка сравни куплеты. Одной понятной дразнилки или забавного образа и попытки держать ритм достаточно. Даже корявую рифму засчитай. Поток бессвязных слов и зацикленные междометия проигрывают."),
+        STANDARD("Стандарт", "Панч и примерно половина концовок в бит.",
+            "У моба готовый текст, игрок сочиняет на месте. Обычно двух удачных концовок из четырёх и связного ответа или одного смешного панча хватает. Особенно меткая импровизация может компенсировать промах."),
+        HARD("Сложный", "Важны и ответ сопернику, и подача.",
+            "Сравни смысл конкретных строк, ответ на выпад соперника и стабильность ритма по раундам. Выигрывает более остроумный и убедительный сет. Дежурной обзывалки без развития мало."),
+        EXTREME("Нереальный", "Даже у босса можно выиграть шуткой.",
+            "Суди жёстко. Для победы нужны точные акценты на большей части концовок, оригинальные панчи и развитие шутки по ходу сета. При равной силе побеждает моб. Очень смешной разнос моба ценнее гладкой декламации.");
+
+        private final String label;
+        private final String hint;
+        private final String rubric;
+        Criticism(String label, String hint, String rubric) {
+            this.label = label;
+            this.hint = hint;
+            this.rubric = rubric;
+        }
+        public String label() { return label; }
+        public String hint() { return hint; }
+        String rubric() { return rubric; }
+        static Criticism read(String value) {
+            try { return valueOf(value.toUpperCase(Locale.ROOT)); }
+            catch (IllegalArgumentException ignored) { return STANDARD; }
+        }
+    }
+
     public enum Mode {
         FAST("Быстрый", 15),
         BALANCED("Баланс", 35),

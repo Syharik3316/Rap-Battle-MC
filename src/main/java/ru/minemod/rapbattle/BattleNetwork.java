@@ -17,7 +17,7 @@ import ru.minemod.rapbattle.client.BattleClient;
 
 public final class BattleNetwork {
     public static final int MAX_VERSE = 384;
-    private static final String VERSION = "7";
+    private static final String VERSION = "8";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
         ResourceLocation.fromNamespaceAndPath(RapBattle.ID, "duel"), () -> VERSION, VERSION::equals, VERSION::equals);
 
@@ -111,6 +111,7 @@ public final class BattleNetwork {
     }
 
     private record Leave(UUID battleId) {}
+    private record ResetMastery() {}
     public record Thought(ResourceLocation dimension, int entity, double x, double y, double z, String text) {}
     private record Freeze(ResourceLocation dimension, boolean frozen) {}
 
@@ -156,6 +157,9 @@ public final class BattleNetwork {
             })
             .decoder(buf -> new Preferences(buf.readBoolean(), buf.readUtf(48), buf.readUtf(48), buf.readUtf(48)))
             .consumerMainThread((msg, ctx) -> BattleManager.preferences(ctx.get().getSender(), msg)).add();
+        CHANNEL.messageBuilder(ResetMastery.class, 6, NetworkDirection.PLAY_TO_SERVER)
+            .encoder((msg, buf) -> {}).decoder(buf -> new ResetMastery())
+            .consumerMainThread((msg, ctx) -> BattleManager.resetMastery(ctx.get().getSender())).add();
     }
 
     static void send(ServerPlayer player, State state) {
@@ -183,6 +187,8 @@ public final class BattleNetwork {
     public static void leave(UUID battleId) {
         CHANNEL.sendToServer(new Leave(battleId));
     }
+
+    public static void resetMastery() { CHANNEL.sendToServer(new ResetMastery()); }
 
     record Preferences(boolean freestyle, String easy, String medium, String hard) {
         String track(int tier) { return switch (tier) { case 1 -> easy; case 2 -> medium; default -> hard; }; }

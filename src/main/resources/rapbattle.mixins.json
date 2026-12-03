@@ -4,6 +4,6 @@
   "package": "ru.minemod.rapbattle.mixin",
   "compatibilityLevel": "JAVA_17",
   "mixins": ["ServerLevelMixin", "PlayerMovementMixin"],
-  "client": ["ClientLevelMixin"],
+  "client": ["ClientLevelMixin", "GameRendererMixin"],
   "injectors": {"defaultRequire": 1}
 }

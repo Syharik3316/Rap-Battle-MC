@@ -13,7 +13,10 @@ final class BattleMastery {
     private static final String MASTERY = "rapbattle_mastery";
 
     static int tier(Mob mob) {
-        EntityType<?> type = mob.getType();
+        return tier(mob.getType());
+    }
+
+    static int tier(EntityType<?> type) {
         if (type == EntityType.ENDER_DRAGON || type == EntityType.WITHER || type == EntityType.WARDEN
                 || type == EntityType.ELDER_GUARDIAN || type == EntityType.RAVAGER
                 || type == EntityType.EVOKER || type == EntityType.PIGLIN_BRUTE) return 3;
@@ -27,8 +30,12 @@ final class BattleMastery {
             .getInt(ForgeRegistries.ENTITY_TYPES.getKey(mob.getType()).toString());
     }
 
-    static boolean hasWins(ServerPlayer player) {
-        return player.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG).contains(MASTERY, Tag.TAG_COMPOUND);
+    static CompoundTag winsBySpecies(ServerPlayer player) {
+        return player.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG).getCompound(MASTERY);
+    }
+
+    static void reset(ServerPlayer player) {
+        player.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG).remove(MASTERY);
     }
 
     static void recordWin(ServerPlayer player, Mob mob, int wins) {

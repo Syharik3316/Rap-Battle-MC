@@ -140,6 +140,16 @@ public final class BattleManager {
         if (player != null) PREFERENCES.put(player.getUUID(), options);
     }
 
+    static void resetMastery(ServerPlayer player) {
+        if (player == null) return;
+        if (PLAYERS.containsKey(player.getUUID())) {
+            player.displayClientMessage(Component.literal("Сначала закончи текущий баттл."), false);
+            return;
+        }
+        BattleMastery.reset(player);
+        player.displayClientMessage(Component.literal("Победы над всеми видами мобов в этом мире сброшены."), false);
+    }
+
     private static boolean encounter(Entity attacker, Entity target) {
         if (target.level().isClientSide) return false;
         if (target.level() instanceof ServerLevel level && frozen(level)) return true;
@@ -189,6 +199,7 @@ public final class BattleManager {
         BattleNetwork.thought(mob, MobThoughts.text(mob, "battle"));
         BattleNetwork.freeze(duel.level, true);
         duel.send("live", "", "");
+        BattleAdvancements.award(player, "root");
         return true;
     }
 
@@ -238,6 +249,7 @@ public final class BattleManager {
         List<BattleNetwork.Take> cleaned = takes.stream().map(take -> take.voice() == 0
                 ? new BattleNetwork.Take("", 0, 0, 0)
                 : take).toList();
+        if (cleaned.stream().anyMatch(take -> take.rhymeHits() == 4)) BattleAdvancements.award(sender, "four_beats");
         MinecraftServer server = sender.server;
         duel.cold = Math.round((float) cleaned.stream()
             .mapToInt(take -> BattleTimeline.delivery(take.voice(), take.rhythm(), take.rhymeHits(), 4))
@@ -291,6 +303,9 @@ public final class BattleManager {
         release(duel);
         if (won) {
             BattleMastery.recordWin(duel.player, duel.mob, ++duel.wins);
+            BattleAdvancements.win(duel.player, duel.mob.getType(), duel.wins);
+            if (duel.freestyle) BattleAdvancements.award(duel.player, "freestyle");
+            if (BattleTimeline.degrees(duel.cold) <= -30) BattleAdvancements.award(duel.player, "deep_freeze");
             defeat(duel.player, duel.mob);
         } else if (!duel.player.isCreative()) {
             float health = duel.player.getHealth();
@@ -382,7 +397,10 @@ public final class BattleManager {
 
     @SubscribeEvent
     public static void onJoin(PlayerEvent.PlayerLoggedInEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) BattleNetwork.freeze(player, frozen(player.serverLevel()));
+        if (event.getEntity() instanceof ServerPlayer player) {
+            BattleNetwork.freeze(player, frozen(player.serverLevel()));
+            BattleAdvancements.restore(player);
+        }
     }
 
     @SubscribeEvent

@@ -1,0 +1,23 @@
+{
+  "parent": "rapbattle:mastery",
+  "display": {
+    "icon": {
+      "item": "minecraft:dragon_breath"
+    },
+    "title": {
+      "text": "На бис в Краю"
+    },
+    "description": {
+      "text": "Выиграй пятираундовый баттл с Драконом Края."
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "battle": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

@@ -7,6 +7,8 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.OptionsScreen;
 import net.minecraft.network.chat.Component;
@@ -20,6 +22,8 @@ import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import ru.minemod.rapbattle.JudgeProfile;
 import ru.minemod.rapbattle.BattleJudge;
+import ru.minemod.rapbattle.BattleNetwork;
+import ru.minemod.rapbattle.JudgeProfile.Criticism;
 import ru.minemod.rapbattle.JudgeProfile.Connection;
 import ru.minemod.rapbattle.JudgeProfile.Mode;
 import ru.minemod.rapbattle.RapBattle;
@@ -32,6 +36,8 @@ public final class JudgeSettingsScreen extends Screen {
     private final Screen parent;
     private final EnumMap<Connection, Draft> drafts = new EnumMap<>(Connection.class);
     private Mode mode;
+    private Criticism criticism;
+    private CycleButton<Criticism> criticismButton;
     private Connection connection;
     private CycleButton<Connection> service;
     private EditBox endpoint;
@@ -61,16 +67,17 @@ public final class JudgeSettingsScreen extends Screen {
         this.parent = parent;
         JudgeProfile settings = RapSettings.judgeProfile();
         mode = settings.mode();
+        criticism = settings.criticism();
         connection = settings.connection();
         drafts.put(connection, new Draft(settings.endpoint(), settings.model(), settings.keyEnv(),
-            RapSettings.judgeSessionKey(settings)));
+            RapSettings.savedJudgeKey(settings)));
     }
 
     @Override protected void init() {
         if (endpoint != null) drafts.put(connection, readDraft());
         panelWidth = Math.min(384, width - 18);
         left = (width - panelWidth) / 2;
-        top = Math.max(4, (height - 205) / 2);
+        top = Math.max(2, (height - 233) / 2);
         int first = Math.min(152, panelWidth / 2);
         int half = (panelWidth - 8) / 2;
         addRenderableWidget(CycleButton.<Mode>builder(value -> Component.literal(value.label()))
@@ -90,24 +97,45 @@ public final class JudgeSettingsScreen extends Screen {
                     setDraft();
                     error = "";
                 }));
-        endpoint = field(left, top + 67, panelWidth, "URL обработчика", 512);
-        model = field(left, top + 103, half, "Имя модели", 128);
-        keyEnv = field(left + half + 8, top + 103, panelWidth - half - 8, "Переменная окружения", 128);
-        key = field(left, top + 139, panelWidth, "API-ключ на этот сеанс", 512);
+        criticismButton = addRenderableWidget(CycleButton.<Criticism>builder(value -> Component.literal(value.label()))
+            .withValues(Criticism.values()).withInitialValue(criticism)
+            .withTooltip(value -> Tooltip.create(Component.literal(value.hint())))
+            .create(left, top + 43, first, 20, Component.literal("Критика"), (button, value) -> criticism = value));
+        endpoint = field(left, top + 77, panelWidth, "URL обработчика", 512);
+        model = field(left, top + 111, half, "Имя модели", 128);
+        keyEnv = field(left + half + 8, top + 111, panelWidth - half - 8, "Переменная окружения", 128);
+        key = field(left, top + 145, panelWidth, "Сохранённый API-ключ", 512);
         key.setFormatter((text, start) -> FormattedCharSequence.forward("•".repeat(text.length()), Style.EMPTY));
+        // An autofilled credential belongs to the saved endpoint, even during an unsaved API test.
+        endpoint.setResponder(value -> {
+            error = "";
+            var old = RapSettings.judgeProfile();
+            if (connection == old.connection() && !value.strip().equals(old.endpoint())
+                    && key.getValue().equals(RapSettings.savedJudgeKey(old))) key.setValue("");
+        });
         setDraft();
         refreshControls();
 
         int third = (panelWidth - 8) / 3;
         addRenderableWidget(Button.builder(Component.literal("Сохранить"), button -> save())
-            .bounds(left, top + 178, third, 20).build());
+            .bounds(left, top + 182, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Тест API"), this::test)
-            .bounds(left + third + 4, top + 178, third, 20).build());
+            .bounds(left + third + 4, top + 182, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Назад"), button -> onClose())
-            .bounds(left + 2 * (third + 4), top + 178, third, 20).build());
+            .bounds(left + 2 * (third + 4), top + 182, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Музыка и записи"), button ->
             minecraft.setScreen(new BattleOptionsScreen(this)))
-            .bounds(Math.max(4, width - 122), 4, 118, 18).build());
+            .bounds(left, top + 209, half, 20).build());
+        var reset = addRenderableWidget(Button.builder(Component.literal("Сброс побед над мобами…"), button ->
+            minecraft.setScreen(new ConfirmScreen(confirmed -> {
+                if (confirmed && minecraft.player != null) BattleNetwork.resetMastery();
+                minecraft.setScreen(this);
+            }, Component.literal("Сбросить победы над всеми мобами?"),
+                Component.literal("Твои счётчики в этом мире вернутся к 0. С мобами снова придётся баттлиться. Достижения и записи сохранятся."),
+                Component.literal("Сбросить победы"), Component.literal("Отмена"))))
+            .bounds(left + half + 8, top + 209, panelWidth - half - 8, 20).build());
+        reset.active = minecraft.player != null;
+        if (!reset.active) reset.setTooltip(Tooltip.create(Component.literal("Открой настройки внутри мира.")));
     }
 
     private EditBox field(int x, int y, int width, String label, int limit) {
@@ -133,6 +161,7 @@ public final class JudgeSettingsScreen extends Screen {
     private void refreshControls() {
         boolean usesLlm = mode != Mode.RULES;
         service.active = usesLlm;
+        criticismButton.active = usesLlm;
         for (EditBox field : new EditBox[] {endpoint, model, keyEnv, key}) {
             field.active = usesLlm;
             field.setEditable(usesLlm);
@@ -153,7 +182,7 @@ public final class JudgeSettingsScreen extends Screen {
     }
 
     private JudgeProfile profile(Draft draft) {
-        return new JudgeProfile(mode, connection, draft.endpoint().strip(), draft.model().strip(), draft.keyEnv().strip());
+        return new JudgeProfile(mode, connection, draft.endpoint().strip(), draft.model().strip(), draft.keyEnv().strip(), criticism);
     }
 
     private void test(Button button) {
@@ -194,15 +223,15 @@ public final class JudgeSettingsScreen extends Screen {
             case ACCURATE -> "До 55 с · сравнение по раундам";
             case RULES -> "Ритм, рифмы и повторы · без запросов к LLM";
         };
-        label(graphics, details, left, top + 44, 0xff9fddf6);
-        label(graphics, "URL обработчика", left, top + 56, 0xffe6edf7);
-        label(graphics, "Имя модели", left, top + 92, 0xffe6edf7);
-        label(graphics, "Переменная окружения", keyEnv.getX(), top + 92, 0xffe6edf7);
-        label(graphics, "API-ключ до закрытия игры", left, top + 128, 0xffe6edf7);
+        label(graphics, details, service.getX(), top + 49, 0xff9fddf6);
+        label(graphics, "URL обработчика", left, top + 67, 0xffe6edf7);
+        label(graphics, "Имя модели", left, top + 101, 0xffe6edf7);
+        label(graphics, "Переменная окружения", keyEnv.getX(), top + 101, 0xffe6edf7);
+        label(graphics, "API-ключ · сохраняется на этом компьютере", left, top + 135, 0xffe6edf7);
         boolean remote = minecraft.getConnection() != null && !minecraft.hasSingleplayerServer();
         String hint = remote ? "Для сетевого баттла судью настраивает сервер."
             : "Настройки применятся в следующем баттле.";
-        label(graphics, error.isEmpty() ? hint : error, left, top + 163,
+        label(graphics, error.isEmpty() ? hint : error, left, top + 168,
             error.startsWith("Модель ответила") ? 0xffa6ff82 : error.isEmpty() ? 0xffbfcbdd : 0xffff958f);
         super.render(graphics, mouseX, mouseY, delta);
     }

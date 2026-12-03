@@ -15,9 +15,7 @@ import java.util.logging.Logger;
 public final class RapSettings {
     private static volatile Properties values = new Properties();
     private static Path file;
-    private static String sessionKey = "";
-    private static String sessionEndpoint = "";
-    private static JudgeProfile.Connection sessionConnection;
+    private static String savedKey = "";
 
     record JudgeAccess(JudgeProfile profile, String key) {}
 
@@ -26,6 +24,7 @@ public final class RapSettings {
             # rules, openai (Ollama, OpenRouter, LM Studio и совместимые API), anthropic
             # judge.mode: fast, balanced, accurate, rules. Без этой строки режим определяется по judge.provider.
             judge.provider=rules
+            judge.criticism=standard
             judge.endpoint=http://127.0.0.1:11434/v1/chat/completions
             judge.model=qwen2.5:3b
             judge.keyEnv=RAPBATTLE_JUDGE_KEY
@@ -46,7 +45,6 @@ public final class RapSettings {
     public static synchronized void load(Path directory) {
         Properties loaded = new Properties();
         file = directory.resolve("rapbattle.properties");
-        sessionKey = "";
         try {
             Files.createDirectories(directory);
             if (Files.notExists(file)) Files.writeString(file, DEFAULTS, StandardCharsets.UTF_8);
@@ -58,6 +56,20 @@ public final class RapSettings {
             loaded.clear();
         }
         values = loaded;
+        savedKey = "";
+        String encoded = get("judge.savedKey", "");
+        if (!encoded.isEmpty()) {
+            try {
+                if (encoded.startsWith("dpapi:") && com.sun.jna.Platform.isWindows()) {
+                    byte[] blob = java.util.Base64.getDecoder().decode(encoded.substring(6));
+                    savedKey = new String(com.sun.jna.platform.win32.Crypt32Util.cryptUnprotectData(blob), StandardCharsets.UTF_8);
+                } else if (encoded.startsWith("local:") && !com.sun.jna.Platform.isWindows()) {
+                    savedKey = encoded.substring(6);
+                }
+            } catch (RuntimeException | LinkageError failure) {
+                Logger.getLogger("rapbattle").warning("Не удалось открыть сохранённый ключ судьи для этого пользователя.");
+            }
+        }
     }
 
     public static String get(String key, String fallback) {
@@ -105,7 +117,8 @@ public final class RapSettings {
             connection = JudgeProfile.Connection.OPENAI;
         }
         String model = get("judge.model", connection.defaultModel());
-        return new JudgeProfile(mode, connection, endpoint, model, get("judge.keyEnv", "RAPBATTLE_JUDGE_KEY"));
+        return new JudgeProfile(mode, connection, endpoint, model, get("judge.keyEnv", "RAPBATTLE_JUDGE_KEY"),
+            JudgeProfile.Criticism.read(get("judge.criticism", "standard")));
     }
 
     private static boolean loopback(String endpoint) {
@@ -119,13 +132,17 @@ public final class RapSettings {
 
     static synchronized JudgeAccess judgeAccess() {
         JudgeProfile profile = judgeProfile();
-        String entered = judgeSessionKey(profile);
+        String entered = savedJudgeKey(profile);
         String key = entered.isEmpty() ? secret("judge.keyEnv", "RAPBATTLE_JUDGE_KEY") : entered;
         return new JudgeAccess(profile, key);
     }
 
-    public static synchronized String judgeSessionKey(JudgeProfile profile) {
-        return profile.connection() == sessionConnection && profile.endpoint().equals(sessionEndpoint) ? sessionKey : "";
+    public static synchronized String savedJudgeKey(JudgeProfile profile) {
+        return get("judge.keyScope", "").equals(keyScope(profile)) ? savedKey : "";
+    }
+
+    private static String keyScope(JudgeProfile profile) {
+        return profile.connection().name() + " " + profile.endpoint();
     }
 
     public static synchronized void saveJudge(JudgeProfile profile, String key) throws IOException {
@@ -145,10 +162,27 @@ public final class RapSettings {
         edited.setProperty("judge.endpoint", profile.endpoint());
         edited.setProperty("judge.model", profile.model());
         edited.setProperty("judge.keyEnv", profile.keyEnv());
+        edited.setProperty("judge.criticism", profile.criticism().name().toLowerCase(java.util.Locale.ROOT));
+        if (key.isEmpty()) {
+            edited.remove("judge.savedKey");
+            edited.remove("judge.keyScope");
+        } else {
+            String encoded;
+            if (com.sun.jna.Platform.isWindows()) {
+                try {
+                    byte[] blob = com.sun.jna.platform.win32.Crypt32Util.cryptProtectData(key.getBytes(StandardCharsets.UTF_8));
+                    encoded = "dpapi:" + java.util.Base64.getEncoder().encodeToString(blob);
+                } catch (RuntimeException | LinkageError failure) {
+                    throw new IOException("Windows не удалось сохранить ключ.", failure);
+                }
+            } else {
+                encoded = "local:" + key;
+            }
+            edited.setProperty("judge.savedKey", encoded);
+            edited.setProperty("judge.keyScope", keyScope(profile));
+        }
         write(edited);
-        sessionKey = key;
-        sessionEndpoint = profile.endpoint();
-        sessionConnection = profile.connection();
+        savedKey = key;
     }
 
     private static void write(Properties edited) throws IOException {

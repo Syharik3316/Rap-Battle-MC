@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.minemod.rapbattle'
-version = '1.5.1'
+version = '1.6.0'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 minecraft {

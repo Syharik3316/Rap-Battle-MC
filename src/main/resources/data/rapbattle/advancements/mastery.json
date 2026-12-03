@@ -1,0 +1,23 @@
+{
+  "parent": "rapbattle:first_win",
+  "display": {
+    "icon": {
+      "item": "minecraft:gold_ingot"
+    },
+    "title": {
+      "text": "Со мной уже баттлились"
+    },
+    "description": {
+      "text": "Добери лимит побед над одним видом мобов."
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": false,
+    "hidden": false
+  },
+  "criteria": {
+    "battle": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}
