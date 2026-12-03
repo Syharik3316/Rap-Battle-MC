@@ -334,6 +334,9 @@ public final class BattleJudge {
                 if (format != null) payload.add("response_format", JSON.toJsonTree(java.util.Map.of("type", "json_object")));
                 if (profile.mode() == JudgeProfile.Mode.FAST || format == null) {
                     payload.addProperty("reasoning_effort", "low");
+                } else if (profile.mode() == JudgeProfile.Mode.ACCURATE) {
+                    payload.addProperty("reasoning_effort", "high");
+                    payload.addProperty("max_completion_tokens", 4096);
                 }
             }
             messages.add(message("user", user));
@@ -344,14 +347,14 @@ public final class BattleJudge {
             if (!access.key().isEmpty()) request.header(anthropic ? "x-api-key" : "Authorization",
                 anthropic ? access.key() : "Bearer " + access.key());
             long attemptLimit = retryTransport ? (profile.glmJson() ? TimeUnit.SECONDS.toNanos(12) : FAST_ATTEMPT_NANOS) : 0;
-            return send(trace, request, payload, deadline, budget, anthropic, 1, HTTP, attemptLimit);
+            return send(trace, request, payload, deadline, anthropic, 1, HTTP, attemptLimit);
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(error);
         }
     }
 
     private static CompletableFuture<HttpResponse<String>> send(JudgeTrace trace, HttpRequest.Builder request, JsonObject payload,
-            long deadline, int budget, boolean anthropic, int attempt, HttpClient client, long attemptLimit) {
+            long deadline, boolean anthropic, int attempt, HttpClient client, long attemptLimit) {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) return CompletableFuture.failedFuture(new java.net.http.HttpTimeoutException("judge"));
         long limit = attemptLimit > 0 ? Math.min(remaining, attemptLimit) : remaining;
@@ -386,10 +389,17 @@ public final class BattleJudge {
                     && deadline - System.nanoTime() >= TimeUnit.SECONDS.toNanos(2)) {
                 trace.info("Повтор через новое соединение" + (gatewayFailure ? " после HTTP " + reply.statusCode() : ""));
                 var fresh = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-                return send(trace, request, payload, deadline, budget, anthropic, attempt + 1, fresh, 0);
+                return send(trace, request, payload, deadline, anthropic, attempt + 1, fresh, 0);
             }
             if (failure != null) return CompletableFuture.<HttpResponse<String>>failedFuture(failure);
             trace.info("Ответ HTTP " + reply.statusCode() + " прочитан, попытка " + attempt);
+            if ("high".equals(optional(payload, "reasoning_effort"))
+                    && deadline - System.nanoTime() >= TimeUnit.SECONDS.toNanos(2)
+                    && incompleteAtTokenLimit(reply)) {
+                trace.warn("Вердикт оборвался на лимите токенов. Повтор с меньшей глубиной рассуждений");
+                payload.addProperty("reasoning_effort", "low");
+                return send(trace, request, payload, deadline, anthropic, attempt + 1, client, attemptLimit);
+            }
             if (anthropic || (reply.statusCode() != 400 && reply.statusCode() != 422))
                 return CompletableFuture.completedFuture(reply);
             String error = reply.body().toLowerCase(Locale.ROOT);
@@ -402,8 +412,7 @@ public final class BattleJudge {
                 payload.remove(rejected);
             } else if (payload.has("max_completion_tokens") && error.contains("max_completion_tokens")) {
                 rejected = "max_completion_tokens";
-                payload.remove("max_completion_tokens");
-                payload.addProperty("max_tokens", budget);
+                payload.add("max_tokens", payload.remove("max_completion_tokens"));
             } else if (payload.has("max_tokens") && error.contains("max_tokens")) {
                 // Some custom endpoints manage their own generation limit.
                 rejected = "max_tokens";
@@ -413,8 +422,29 @@ public final class BattleJudge {
                 payload.remove("response_format");
             } else return CompletableFuture.completedFuture(reply);
             trace.info("Повтор в оставшееся время: API отклонил параметр " + rejected);
-            return send(trace, request, payload, deadline, budget, false, attempt + 1, client, attemptLimit);
+            return send(trace, request, payload, deadline, false, attempt + 1, client, attemptLimit);
         }).thenCompose(result -> result);
+    }
+
+    private static boolean incompleteAtTokenLimit(HttpResponse<String> reply) {
+        if (reply.statusCode() / 100 != 2) return false;
+        JsonObject choice;
+        try {
+            var choices = JsonParser.parseString(reply.body()).getAsJsonObject().getAsJsonArray("choices");
+            if (choices == null || choices.isEmpty()) return false;
+            choice = choices.get(0).getAsJsonObject();
+        } catch (com.google.gson.JsonParseException | IllegalStateException | ClassCastException malformed) {
+            return false;
+        }
+        if (!"length".equals(optional(choice, "finish_reason"))) return false;
+        try {
+            var message = choice.get("message");
+            if (!(message instanceof JsonObject object)) return true;
+            verdictObject(optional(object, "content"), Set.of("player", "mob", "a", "b", "draw"));
+            return false;
+        } catch (com.google.gson.JsonSyntaxException truncated) {
+            return true;
+        }
     }
 
     private static JsonObject message(String role, String content) {

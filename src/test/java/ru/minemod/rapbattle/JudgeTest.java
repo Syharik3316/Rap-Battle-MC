@@ -70,6 +70,7 @@ public final class JudgeTest {
             verifyLlmRequests();
             verifyLongFreestyle();
             verifyTimedProbe();
+            verifyAccurateGlmBudget();
             verifyStalledGateway();
 
             for (String line : List.of("е е коса коса", "коса скала зола гитара коса скала зола гитара коса скала зола гитара",
@@ -179,7 +180,8 @@ public final class JudgeTest {
                 java.util.Collections.nCopies(5, "Мой куплет"), java.util.Collections.nCopies(5, List.of("", "", "", "")), takes).join();
             require(result.llm() && requests.size() == 2, "Legacy endpoint returns one real verdict after rejecting the modern token limit.");
             var payload = requests.get(1);
-            require(payload.get("max_tokens").getAsInt() > 0 && !payload.has("max_completion_tokens"), "Negotiate the legacy generation limit.");
+            require(payload.get("max_tokens").equals(requests.get(0).get("max_completion_tokens"))
+                && !payload.has("max_completion_tokens"), "Keep the reasoning reserve when negotiating the legacy generation limit.");
             var rounds = userData(payload).getAsJsonArray("раунды");
             require(rounds.size() == 5, "Include every solo round.");
             for (int i = 0; i < rounds.size(); i++) {
@@ -258,6 +260,54 @@ public final class JudgeTest {
                 "HTTP 200 and a plain OK do not pass the judge test; no DeepSeek parameters for other models.");
             response.set("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":null}}]}");
             require(BattleJudge.testConnection(other, "").join().contains("лимит токенов"), "Explain exhausted reasoning budgets.");
+        } finally {
+            fixture.stop(0);
+        }
+    }
+
+    private static void verifyAccurateGlmBudget() throws Exception {
+        var fixture = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var requests = new java.util.concurrent.CopyOnWriteArrayList<com.google.gson.JsonObject>();
+        String verdict = "{\"winner\":\"player\",\"reason\":\"Бис!\"}";
+        var highContent = new java.util.concurrent.atomic.AtomicReference<com.google.gson.JsonElement>(com.google.gson.JsonNull.INSTANCE);
+        fixture.createContext("/", exchange -> {
+            try (exchange) {
+                var input = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                var payload = com.google.gson.JsonParser.parseString(input).getAsJsonObject();
+                requests.add(payload);
+                boolean high = payload.get("reasoning_effort").getAsString().equals("high");
+                var message = new com.google.gson.JsonObject();
+                message.add("content", high ? highContent.get() : new com.google.gson.JsonPrimitive(verdict));
+                var choice = new com.google.gson.JsonObject();
+                choice.addProperty("finish_reason", high ? "length" : "stop");
+                choice.add("message", message);
+                var choices = new com.google.gson.JsonArray();
+                choices.add(choice);
+                var answer = new com.google.gson.JsonObject();
+                answer.add("choices", choices);
+                byte[] bytes = answer.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        fixture.start();
+        try {
+            var profile = new JudgeProfile(JudgeProfile.Mode.ACCURATE, JudgeProfile.Connection.OPENAI,
+                "http://127.0.0.1:" + fixture.getAddress().getPort(), "glm-5.3-flash", "", JudgeProfile.Criticism.HARD);
+            for (var content : List.of(com.google.gson.JsonNull.INSTANCE, new com.google.gson.JsonPrimitive("{\"winner\":\"player\""))) {
+                highContent.set(content);
+                requests.clear();
+                require(BattleJudge.testConnection(profile, "").join().startsWith("Вердикт получен за "), "Recover from exhausted GLM reasoning.");
+                require(requests.size() == 2 && requests.get(0).get("max_completion_tokens").getAsInt() == 4096
+                    && requests.get(0).get("reasoning_effort").getAsString().equals("high")
+                    && requests.get(1).get("reasoning_effort").getAsString().equals("low")
+                    && requests.get(1).get("messages").equals(requests.get(0).get("messages")),
+                    "Try once at lower effort while retaining all input and the selected judging rubric.");
+            }
+            highContent.set(new com.google.gson.JsonPrimitive(verdict));
+            requests.clear();
+            require(BattleJudge.testConnection(profile, "").join().startsWith("Вердикт получен за ") && requests.size() == 1,
+                "A complete verdict at the token boundary needs no retry.");
         } finally {
             fixture.stop(0);
         }
