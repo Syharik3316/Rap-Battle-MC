@@ -21,7 +21,8 @@ final class OnlineScreen extends Screen {
     private BattleRecord music;
     private long epoch, previewUntil;
     private boolean consent, leaving, playing, replayDone;
-    private int scheduled = -1, loop;
+    private final VerdictText verdict = new VerdictText();
+    private int scheduled = -1;
     private final Set<Integer> sent = new HashSet<>();
     private volatile long takeEpoch;
     private volatile int takeTurn = -1;
@@ -275,14 +276,6 @@ final class OnlineScreen extends Screen {
             music.start();
             playing = true;
         }
-        // RUNNER is shorter than a five-round duel. Loop on a downbeat, keeping the shared clock.
-        if (view.options().track().equals("runner")
-                && beat >= 64 * (loop + 1)
-                && beat < 4 + 32 * view.options().rounds()) {
-            loop++;
-            music.stop();
-            music.start();
-        }
         int count = view.options().rounds() * 2;
         int turn = (int) Math.floor((beat - 4) / 16);
         if (replay != null) {
@@ -434,10 +427,9 @@ final class OnlineScreen extends Screen {
                             : view.winner() < 0 ? "Ничья" : "Победа · " + view.name(view.winner()),
                     y - 39,
                     color);
-            int i = 0;
-            for (var line :
-                    font.split(Component.literal(view.message()), Math.min(340, width - 22)))
-                g.drawCenteredString(font, line, cx, y - 13 + 12 * i++, 0xffeee6fa);
+            int boxWidth = Math.min(360, width - 24);
+            int top = y - 16;
+            verdict.draw(g, font, view.message(), "", "", cx - boxWidth / 2, top, boxWidth, height - 42 - top);
         }
         super.render(g, mx, my, delta);
     }

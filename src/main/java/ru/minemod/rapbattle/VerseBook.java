@@ -153,7 +153,9 @@ final class VerseBook {
         candidates.addAll(EncoreVerses.forMob(type.getPath(), passive));
         var cyphers = new java.util.ArrayList<>(CYPHER);
         cyphers.addAll(EncoreVerses.forMob(type.getPath(), false));
-        RhymeDeck.Plan plan = RhymeDeck.draw(candidates, cyphers, tier, words(recent),
+        var unavailable = recentCues(player);
+        unavailable.addAll(words(recent));
+        RhymeDeck.Plan plan = RhymeDeck.draw(candidates, cyphers, tier, unavailable,
             words(history.getString("older")), new Random(mob.getRandom().nextLong()));
         history.putString("older", recent);
         history.putString("recent", String.join(" ", plan.history()));
@@ -162,6 +164,28 @@ final class VerseBook {
 
     static RhymeDeck.Plan draw(String species, boolean passive, int tier, Set<String> recent, Set<String> older, Random random) {
         return RhymeDeck.draw(signature(species, passive), CYPHER, tier, recent, older, random);
+    }
+
+    private static CompoundTag cueMemory(ServerPlayer player) {
+        return BattleMastery.child(player.getPersistentData(), Player.PERSISTED_NBT_TAG);
+    }
+
+    static Set<String> recentCues(ServerPlayer player) {
+        return new HashSet<>(words(cueMemory(player).getString("rapbattle_recent_cues")));
+    }
+
+    static void remember(ServerPlayer player, List<String> cues) {
+        var tag = cueMemory(player);
+        var queue = new java.util.ArrayDeque<String>();
+        for (String word : tag.getString("rapbattle_recent_cues").split(" ")) {
+            if (!word.isEmpty()) queue.addLast(word);
+        }
+        for (String cue : cues) {
+            String word = RhymeDeck.ending(cue);
+            if (!word.isEmpty()) queue.addLast(word);
+        }
+        while (queue.size() > 120) queue.removeFirst();
+        tag.putString("rapbattle_recent_cues", String.join(" ", queue));
     }
 
     private static Set<String> words(String stored) {

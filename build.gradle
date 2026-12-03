@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.minemod.rapbattle'
-version = '2.0.0'
+version = '2.1.0'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 minecraft {
@@ -35,13 +35,22 @@ def musicProfile = layout.buildDirectory.dir('music-profile').get().asFile
 def musicPack = providers.gradleProperty('beatPack').map { file(it) }
         .getOrElse(new File(musicProfile, 'resourcepacks/FIDEOLAB-RapBattle.zip'))
 def prepareMusic = tasks.register('prepareMusic', Exec) {
-    inputs.file('tools/install_fideolab.py')
+    inputs.files('tools/install_fideolab.py', 'src/main/resources/rapbattle/tracks.json')
     outputs.file(musicPack)
     onlyIf { !providers.gradleProperty('beatPack').isPresent() }
     commandLine 'python', 'tools/install_fideolab.py', musicProfile
 }
 def clientJar = tasks.register('clientJar', Jar) {
     dependsOn 'reobfJar', prepareMusic
+    doFirst {
+        def catalog = new groovy.json.JsonSlurper().parse(file('src/main/resources/rapbattle/tracks.json'))
+        new java.util.zip.ZipFile(musicPack).withCloseable { pack ->
+            catalog.each { track ->
+                if (!pack.getEntry("assets/rapbattle/sounds/stage/${track.id}.ogg"))
+                    throw new GradleException("Missing beat ${track.id} in ${musicPack}")
+            }
+        }
+    }
     archiveBaseName = 'rapbattle-client'
     from({ zipTree(tasks.jar.archiveFile.get().asFile) }) { exclude 'META-INF/MANIFEST.MF' }
     from({ zipTree(musicPack) }) { include 'assets/rapbattle/**' }

@@ -6,7 +6,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
@@ -34,8 +33,6 @@ final class BattleScreen extends Screen {
     private long rhymeAt;
     private long meterAt;
     private float visibleCold;
-    private Button previousPage;
-    private Button nextPage;
     private boolean started;
     private boolean mixed;
     private boolean sent;
@@ -93,8 +90,6 @@ final class BattleScreen extends Screen {
 
     @Override protected void init() {
         if (!started) effects.begin(System.nanoTime());
-        previousPage = pageButton("←", "Предыдущая страница", -1);
-        nextPage = pageButton("→", "Следующая страница", 1);
         if (!started && (state.phase().equals("live") || playback != null)) {
             started = true;
             if (playback == null) {
@@ -105,14 +100,6 @@ final class BattleScreen extends Screen {
             }
             music.start();
         }
-    }
-
-    private Button pageButton(String arrow, String hint, int direction) {
-        Button button = addRenderableWidget(Button.builder(Component.literal(arrow), widget -> hud.page(direction))
-            .bounds(0, 0, 26, 16)
-            .tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(hint))).build());
-        button.visible = false;
-        return button;
     }
 
     private double beat(long now) {
@@ -278,28 +265,15 @@ final class BattleScreen extends Screen {
         hud.render(g, minecraft, width, height, state, stage, position, remaining, bpm,
             Math.round(visibleCold), live ? mic.levels() : null, music.credit(), status, verses,
             effects.seconds(now), effects.drumPulse(now), combo, playback != null);
-        previousPage.visible = nextPage.visible = ended() && hud.canPage();
-        if (previousPage.visible) {
-            int offset = Math.min(148, width / 3);
-            previousPage.setPosition(width / 2 - offset - 13, hud.navigationY());
-            nextPage.setPosition(width / 2 + offset - 13, hud.navigationY());
-        }
         super.render(g, mouseX, mouseY, delta);
     }
 
     @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
-        if (ended() && key == GLFW.GLFW_KEY_LEFT && hud.page(-1)) return true;
-        if (ended() && key == GLFW.GLFW_KEY_RIGHT && hud.page(1)) return true;
         if (ended() && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
             onClose();
             return true;
         }
         return super.keyPressed(key, scanCode, modifiers);
-    }
-
-    @Override public boolean mouseScrolled(double x, double y, double direction) {
-        if (ended() && direction != 0 && hud.page(direction > 0 ? -1 : 1)) return true;
-        return super.mouseScrolled(x, y, direction);
     }
 
     @Override public void onClose() {

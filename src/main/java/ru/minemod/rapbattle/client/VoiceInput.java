@@ -40,7 +40,7 @@ public final class VoiceInput implements AutoCloseable {
     VoiceInput(Monitor monitor) { this.monitor = monitor; }
     private final boolean recording = RapSettings.battleOptions().recording();
     private static final AudioFormat FORMAT = new AudioFormat(VoiceMeter.RATE, 16, 1, true, false);
-    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
     public record TakeResult(String transcript, int voice, int rhythm, int rhymeHits) {}
     private static final TakeResult SILENCE = new TakeResult("", 0, 0, 0);
     private final Map<Integer, Take> takes = new HashMap<>();
@@ -199,7 +199,7 @@ public final class VoiceInput implements AutoCloseable {
                 t.result.complete(fallback);
             }
         });
-        CompletableFuture.delayedExecutor(15, TimeUnit.SECONDS).execute(() -> {
+        CompletableFuture.delayedExecutor(30, TimeUnit.SECONDS).execute(() -> {
             if (t.result.complete(fallback)) job.cancel(true);
         });
     }
@@ -375,7 +375,7 @@ public final class VoiceInput implements AutoCloseable {
             }
             recognizer = command.redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            if (!recognizer.waitFor(14, TimeUnit.SECONDS) || recognizer.exitValue() != 0) {
+            if (!recognizer.waitFor(28, TimeUnit.SECONDS) || recognizer.exitValue() != 0) {
                 throw new IOException("whisper.cpp");
             }
             return Files.readString(result, StandardCharsets.UTF_8);
@@ -398,7 +398,7 @@ public final class VoiceInput implements AutoCloseable {
         body.write(wav);
         body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII));
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(RapSettings.get("voice.endpoint", "")))
-                .header("Content-Type", "multipart/form-data; boundary=" + boundary).timeout(Duration.ofSeconds(14));
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary).timeout(Duration.ofSeconds(28));
         String key = RapSettings.secret("voice.keyEnv", "RAPBATTLE_VOICE_KEY");
         if (!key.isEmpty()) request.header("Authorization", "Bearer " + key);
         HttpResponse<String> reply = HTTP.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(),

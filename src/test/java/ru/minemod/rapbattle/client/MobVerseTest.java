@@ -15,7 +15,7 @@ public final class MobVerseTest {
             "All words are scheduled in the original order.");
         int index = 0;
         double previous = -1;
-        double fastestTick = .05 * 180 / 60;
+        double fastestTick = .05 * 210 / 60;
         for (var word : line.words()) {
             double beat = word.beat();
             require(beat - previous > fastestTick, "Each word has room for a client tick at the fastest BPM.");
@@ -28,7 +28,7 @@ public final class MobVerseTest {
 
         for (int tier = 1; tier <= 3; tier++) {
             var tracks = new java.util.HashSet<String>();
-            for (int seed = 0; seed < 100; seed++) tracks.add(BattleTimeline.trackId(new UUID(0, seed), tier));
+            for (int seed = 0; seed < BattleTimeline.tracks(tier).size(); seed++) tracks.add(BattleTimeline.trackId(new UUID(0, seed), tier));
             require(tracks.size() == BattleTimeline.tracks(tier).size() && tracks.size() >= 9, "Each tier has its own rotation.");
         }
         require(BattleTimeline.degrees(0) == 30 && BattleTimeline.degrees(50) == -15

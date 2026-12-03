@@ -34,9 +34,9 @@ public record JudgeProfile(Mode mode, Connection connection, String endpoint, St
     }
 
     public enum Mode {
-        FAST("Быстрый", 15),
-        BALANCED("Баланс", 35),
-        ACCURATE("Точный", 55),
+        FAST("Быстрый", 30),
+        BALANCED("Баланс", 70),
+        ACCURATE("Точный", 110),
         RULES("Резервный", 0);
 
         private final String label;

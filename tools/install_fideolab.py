@@ -2,7 +2,10 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
+import math
+import re
 import os
 from pathlib import Path
 import shutil
@@ -13,40 +16,7 @@ from urllib.parse import quote
 import zipfile
 
 
-TRACKS = [
-    ("CYPHER", "Marcell", 90, 8, "CYPHER.mp3"),
-    ("LOWKEY", "Marcell", 88, 2, "LOWKEY.mp3"),
-    ("CLASH", "Marcell", 92, 8, "CLASH.mp3"),
-    ("Lyrics", "HITREVSKY", 81, 8, "Lyrics.mp3"),
-    ("Now", "flowtape prod", 93, 8, "Now.mp3"),
-    ("Bloodless", "HITREVSKY", 136, 8, "Bloodless.mp3"),
-    ("CHAIN", "HITREVSKY", 144, 4, "CHAIN.mp3"),
-    ("PEACE", "HITREVSKY", 140, 8, "PEACE.mp3"),
-    ("Outbreak", "flowtape prod", 130, 8, "Outbreak.mp3"),
-    ("RUNNER", "HITREVSKY", 160, 8, "RUNNER.mp3"),
-    ("Anxiety", "HITREVSKY", 162, 8, "Anxiety.mp3"),
-    ("Fly", "cekvencia", 170, 8, "Fly.mp3"),
-    ("Error", "FancyJprod", 180, 20, "error-180.mp3"),
-    ("Last Prayer", "BapLab", 89, 12, "last-prayer-89.mp3"),
-    ("Boom Bap 2", "BapLab", 91, 12, "boom-bap-2-91.mp3"),
-    ("Reason", "flowtape prod", 100, 4, "Reason.mp3"),
-    ("Lighty", "flowtape prod", 101, 4, "Lighty.mp3"),
-    ("Crystals", "flowtape prod", 100, 8, "Crystals.mp3"),
-    ("Lolikkk", "cekvencia", 90, 4, "Lolikkk.mp3"),
-    ("Mavrody", "FRENCO", 93, 8, "Mavrody.mp3"),
-    ("Noah", "flowtape prod", 135, 8, "Noah.mp3"),
-    ("Membership", "flowtape prod", 145, 8, "Membership.mp3"),
-    ("Hope", "devilishchef", 137, 8, "Hope.mp3"),
-    ("XOI", "cekvencia", 132, 8, "XOI.mp3"),
-    ("Zhoree", "cekvencia", 148, 8, "Zhoree.mp3"),
-    ("Buckingham", "FRENCO", 130, 8, "Buckingham.mp3"),
-    ("NOTHING", "HITREVSKY", 140, 16, "NOTHING.mp3"),
-    ("Roblik", "cekvencia", 167, 4, "Roblik.mp3"),
-    ("Sotka", "devilishchef", 157, 4, "Sotka.mp3"),
-    ("Nasha Skazka", "FRENCO", 174, 16, "Nasha Skazka.mp3"),
-    ("Trill", "tsukuyomi", 175, 16, "Trill.mp3"),
-    ("Esquire", "tsukuyomi", 156, 8, "Esquire.mp3"),
-]
+TRACKS = json.loads((Path(__file__).resolve().parents[1] / "src/main/resources/rapbattle/tracks.json").read_text("utf-8"))
 PACK = "FIDEOLAB-RapBattle.zip"
 
 
@@ -64,20 +34,45 @@ def enable_pack(profile):
         options.write_text(updated, encoding="utf-8")
 
 
-def prepare_track(temp, ffmpeg, route, track):
-    title, artist, bpm, intro_bars, filename = track
-    ident = title.lower().replace(" ", "_")
-    url = "https://fideolab.com/beats/" + quote(filename)
-    print(f"{artist} — {title} ({bpm} BPM)", flush=True)
-    source = temp / (ident + ".mp3")
-    out = temp / (ident + ".ogg")
-    subprocess.run(["curl", *route, "--fail", "--location", "--silent", "--show-error",
-                    "--retry", "2", "--max-time", "180", "--output", str(source), url], check=True)
-    # Keep one bar before the original downbeat for the mod's four-count.
-    start = (intro_bars - 1) * 4 * 60 / bpm
-    subprocess.run([ffmpeg, "-y", "-v", "error", "-xerror", "-ss", str(start), "-i", str(source), "-vn",
-                    "-c:a", "libvorbis", "-q:a", "5", str(out)], check=True)
-    return out, dict(id=ident, artist=artist, title=title, bpm=bpm, source=url)
+def prepare_track(cache, ffmpeg, route, track):
+    ident, bpm = track["id"], track["bpm"]
+    filename = track["path"].removeprefix("/beats/")
+    url = "https://fideolab-recordings-api.fidelityclique.workers.dev/library-beats/v1/" + quote(filename, safe="")
+    fingerprint = hashlib.sha256(json.dumps(track).encode()).hexdigest()[:12]
+    out = cache / f"{ident}-{fingerprint}.ogg"
+    if not out.exists():
+        source = cache / f"{ident}.mp3"
+        if not source.exists():
+            pending = source.with_suffix(".part")
+            subprocess.run(["curl", *route, "-fsSL", "--retry", "4", "--retry-all-errors",
+                            "--max-time", "120", "-o", str(pending), url], check=True)
+            pending.replace(source)
+        probe = subprocess.run([ffmpeg, "-hide_banner", "-i", str(source)], stderr=subprocess.PIPE)
+        match = re.search(rb"Duration: (\d+):(\d+):([\d.]+)", probe.stderr)
+        if not match:
+            source.replace(source.with_suffix(".invalid"))
+            raise ValueError(f"Undecodable recording: {url}")
+        hours, minutes, seconds = map(float, match.groups())
+        bar = 240 / bpm
+        start = track["drop"] - bar
+        length = hours * 3600 + minutes * 60 + seconds - start
+        filters = ["aresample=44100"]
+        if start < 0:
+            filters.append(f"adelay={round(-start * 1000)}:all=1")
+        if length < 41 * bar + .1:
+            # Repeat whole bars after the count-in and leave the outro intact.
+            bars = math.floor((length - .1) / bar) - 1
+            if bars < 1:
+                raise ValueError(f"Recording too short: {url}")
+            loops = math.ceil((41 * bar + .1 - length) / (bars * bar))
+            filters.append(f"aloop=loop={loops}:size={round(44100 * bars * bar)}:start={round(44100 * bar)}")
+        pending = out.with_suffix(".part.ogg")
+        subprocess.run([ffmpeg, "-nostdin", "-y", "-v", "error", "-ss", str(max(0, start)),
+                        "-i", str(source), "-vn", "-af", ",".join(filters), "-c:a", "libvorbis",
+                        "-q:a", "3", str(pending)], check=True)
+        pending.replace(out)
+    print(ident, flush=True)
+    return out, dict(id=ident, artist=track["artist"], title=track["title"], bpm=bpm, source=url)
 
 
 def main():
@@ -98,8 +93,10 @@ def main():
         temp = Path(work)
         proxy = getproxies().get("https") or getproxies().get("http")
         route = ["--proxy", proxy] if proxy else []
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            tracks = list(pool.map(lambda track: prepare_track(temp, ffmpeg, route, track), TRACKS))
+        cache = args.profile / ".fideolab-cache"
+        cache.mkdir(exist_ok=True)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            tracks = list(pool.map(lambda track: prepare_track(cache, ffmpeg, route, track), TRACKS))
         sounds = {}
         catalog = []
         with zipfile.ZipFile(temp / PACK, "w") as archive:
@@ -107,8 +104,8 @@ def main():
                              "description": f"{len(tracks)} beats by FIDEOLAB artists"}}))
             for out, track in tracks:
                 ident = track["id"]
-                archive.write(out, "assets/rapbattle/sounds/beats/" + ident + ".ogg")
-                sounds["beat." + ident] = {"sounds": [{"name": "rapbattle:beats/" + ident, "stream": True}]}
+                archive.write(out, "assets/rapbattle/sounds/stage/" + ident + ".ogg")
+                sounds["stage." + ident] = {"sounds": [{"name": "rapbattle:stage/" + ident, "stream": True}]}
                 catalog.append(track)
             archive.writestr("assets/rapbattle/sounds.json", json.dumps(sounds))
             archive.writestr("assets/rapbattle/fideolab.json", json.dumps({"tracks": catalog}))

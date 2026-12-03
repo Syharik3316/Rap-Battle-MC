@@ -45,10 +45,17 @@ public final class OnlineDuelTest {
                     !new OnlineNetwork.Options(3, 6, "runner", true, false).valid()
                             && !new OnlineNetwork.Options(2, 1, "cypher", false, true).valid(),
                     "Reject unsupported rounds and cross-tier tracks");
-            var cues = RhymeDeck.onlineCues(10, new Random(7));
+            var cues = RhymeDeck.onlineCues(10, java.util.Set.of(), new Random(7));
             check(
                     cues.size() == 40 && cues.stream().distinct().count() == 40,
                     "Four individual words per turn");
+            var recent = new java.util.HashSet<String>();
+            var random = new Random(43);
+            for (int i = 0; i < 7; i++) {
+                var next = RhymeDeck.onlineCues(10, recent, random);
+                check(next.size() == 40 && next.stream().map(RhymeDeck::ending).noneMatch(recent::contains), "No recent cues from either player");
+                recent.addAll(next.stream().map(RhymeDeck::ending).toList());
+            }
             byte[] pcm = voice(81);
             var loud = VoiceMeter.assess(pcm, 81, "мой панч");
             var quiet = VoiceMeter.assess(new byte[pcm.length], 81, "текст без голоса");
@@ -68,7 +75,7 @@ public final class OnlineDuelTest {
             check(
                     BattleJudge.duel(access, List.of(loud), List.of(loud)).join().winner() == -1,
                     "Equal takes draw");
-            int len = OnlineArchive.turnBytes(81);
+            int len = OnlineArchive.turnBytes(70);
             var tracks = new byte[10][];
             for (int i = 0; i < tracks.length; i++) {
                 tracks[i] = new byte[len];
@@ -83,7 +90,7 @@ public final class OnlineDuelTest {
                             "Anna",
                             "Max",
                             opts,
-                            81,
+                            70,
                             1,
                             "Вердикт",
                             cues,

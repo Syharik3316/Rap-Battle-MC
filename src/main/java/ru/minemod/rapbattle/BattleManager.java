@@ -92,15 +92,16 @@ public final class BattleManager {
             track = boss == null ? BattleTimeline.select(id, tier, preferred) : boss.track;
             mobType = BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).toString();
             RhymeDeck.Plan plan = boss == null ? VerseBook.draw(player, mob, tier)
-                : RhymeDeck.scripted(boss.bars, new java.util.Random(mob.getRandom().nextLong()));
+                : RhymeDeck.scripted(boss.bars, VerseBook.recentCues(player), new java.util.Random(mob.getRandom().nextLong()));
             List<VerseBook.Bar> bars = plan.bars();
             playerRhymes = freestyle ? bars.stream().map(bar -> List.of("", "", "", "")).toList() : plan.playerRhymes();
+            if (!freestyle) VerseBook.remember(player, playerRhymes.stream().flatMap(List::stream).toList());
             prompts = bars.stream().map(VerseBook.Bar::word).toList();
             verses = bars.stream().map(VerseBook.Bar::text).toList();
             mobName = limit(mob.getName().getString(), 128);
             // Audio runs on a monotonic wall clock even if the server drops below 20 TPS.
             songEnds = System.nanoTime() + Math.round(BattleTimeline.totalBeats(bars.size()) * 60_000_000_000.0 / track.bpm());
-            deadline = songEnds + 30 * SECOND;
+            deadline = songEnds + 45 * SECOND;
         }
 
         void send(String phase, String reason, String judgeName) {
@@ -273,7 +274,7 @@ public final class BattleManager {
         var access = RapSettings.judgeAccess();
         boolean llmRequested = BattleJudge.usesLlm(access.profile(), cleaned);
         duel.judging = true;
-        duel.deadline = now + 75 * SECOND;
+        duel.deadline = now + (access.profile().mode().timeout() + 20L) * SECOND;
         duel.revealAt = llmRequested ? now + 2_400_000_000L : now;
         duel.send(llmRequested ? "llm_wait" : "judging", "", "");
         BattleJudge.judge(access, duel.mobName, duel.prompts, duel.verses, duel.playerRhymes, cleaned)

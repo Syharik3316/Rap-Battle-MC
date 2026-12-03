@@ -1,8 +1,5 @@
 package ru.minemod.rapbattle.client;
 
-import com.google.gson.Gson;
-import com.mojang.logging.LogUtils;
-import java.io.Reader;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.client.Minecraft;
@@ -23,7 +20,8 @@ public final class BattleRecord {
     record Track(String id, String artist, String title, int bpm) {
         String label() { return artist + " — " + title + " · " + bpm + " BPM"; }
     }
-    private record Catalog(List<Track> tracks) {}
+    private static final List<Track> TRACKS = BattleTimeline.CATALOG.stream()
+        .map(t -> new Track(t.id(), t.artist(), t.title(), t.bpm())).toList();
     private final Track track;
     private BeatStream playing;
     private SoundInstance adlib;
@@ -35,21 +33,13 @@ public final class BattleRecord {
     }
 
     static List<Track> catalog() {
-        var catalog = Minecraft.getInstance().getResourceManager().getResource(
-                ResourceLocation.fromNamespaceAndPath("rapbattle", "fideolab.json"));
-        if (catalog.isEmpty()) return List.of();
-        try (Reader reader = catalog.get().openAsReader()) {
-            return List.copyOf(new Gson().fromJson(reader, Catalog.class).tracks());
-        } catch (Exception error) {
-            LogUtils.getLogger().warn("Could not read the rap battle music catalog", error);
-            return List.of();
-        }
+        return TRACKS;
     }
 
     private static final class BeatStream extends SimpleSoundInstance {
         volatile long audioStarted;
         BeatStream(String id) {
-            super(ResourceLocation.fromNamespaceAndPath("rapbattle", "beat." + id), SoundSource.RECORDS,
+            super(ResourceLocation.fromNamespaceAndPath("rapbattle", "stage." + id), SoundSource.RECORDS,
                     0.72f, 1, SoundInstance.createUnseededRandom(), false, 0,
                     SoundInstance.Attenuation.NONE, 0, 0, 0, true);
         }

@@ -1,6 +1,5 @@
 package ru.minemod.rapbattle.client;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -29,19 +28,7 @@ final class LiveStage {
             0xffcbeab1, 0xfff9e9a1, 0xffffd383, 0xffffad66, 0xffff845f, 0xffff6860};
     private UUID battleId;
     private String alias, species, translation;
-    private int verdictWidth;
-    private int pageIndex;
-    private int navigationY;
-    private List<VerdictPage> verdictPages = List.of();
-
-    boolean canPage() { return verdictPages.size() > 1; }
-    int navigationY() { return navigationY; }
-
-    boolean page(int direction) {
-        if (!canPage()) return false;
-        pageIndex = Math.floorMod(pageIndex + direction, verdictPages.size());
-        return true;
-    }
+    private final VerdictText verdict = new VerdictText();
 
     record Combo(int streak, boolean hit, float pulse) {
         static final Combo NONE = new Combo(0, false, 0);
@@ -60,8 +47,6 @@ final class LiveStage {
             alias = null;
             species = s.mobName();
             translation = "КУПЛЕТ СОПЕРНИКА";
-            pageIndex = 0;
-            verdictPages = List.of();
         }
         if (alias == null) {
             var type = net.minecraft.resources.ResourceLocation.tryParse(s.mobType());
@@ -144,16 +129,17 @@ final class LiveStage {
                         headY + 45, width - 22, icy ? ICE : ORANGE);
                 drawThermometer(g, f, width - 29, headY + 41, 32, s.cold(), true, reveal);
             }
-            if (s.wins() >= s.goal() && hudBottom - 94 > headY + 75) {
+            if (s.wins() >= s.goal()) {
                 pill(g, f, "Мастерство получено · " + species, headCenter, headY + 61, width - 22, GOLD);
             }
-            int boxW = Math.min(410, width - 20);
+            int boxW = Math.min(440, width - 18);
             int x = (width - boxW) / 2;
-            g.fill(x, hudBottom - 94, x + boxW, hudBottom - 18, 0xd3201922);
-            g.fill(x, hudBottom - 94, x + boxW, hudBottom - 92, accent);
-            drawVerdict(g, f, s, x + 7, hudBottom - 87, boxW - 14);
+            int top = headY + (s.wins() >= s.goal() ? 77 : 63);
+            int bottom = hudBottom - 18;
+            g.fill(x, top, x + boxW, bottom, 0xdd201922);
+            g.fill(x, top, x + boxW, top + 2, accent);
+            verdict.draw(g, f, s.reason(), s.quote(), s.roast(), x + 8, top + 7, boxW - 16, bottom - top - 12);
             pill(g, f, replay ? "Enter · в архив" : "Enter · вернуться в мир", headCenter, hudBottom - 12, width, CREAM);
-            navigationY = Math.round((hudBottom - 14) * scale);
             g.pose().popPose();
             return;
         }
@@ -471,51 +457,6 @@ final class LiveStage {
             case "ender_dragon" -> "Королева Края";
             default -> "МС " + display;
         };
-    }
-
-    private record VerdictPage(String title, List<FormattedCharSequence> lines, int color,
-                               List<FormattedCharSequence> roast) {}
-
-    private void drawVerdict(GuiGraphics g, Font f, BattleNetwork.State s, int x, int y, int width) {
-        if (verdictWidth != width || verdictPages.isEmpty()) {
-            var pages = new ArrayList<VerdictPage>();
-            addPages(pages, f, s.judgeName().isBlank() ? "БАТТЛ" : "РАЗБОР БАТТЛА · " + s.judgeName(), s.reason(), width, GOLD);
-            var quote = f.split(Component.literal("«" + s.quote() + "»"), width);
-            var roast = f.split(Component.literal(s.roast()), width);
-            if (!s.quote().isBlank() && !s.roast().isBlank() && quote.size() + roast.size() <= 4) {
-                pages.add(new VerdictPage("ТВОЯ СТРОКА", quote, GREEN, roast));
-            } else {
-                if (!s.quote().isBlank()) addPages(pages, f, "ТВОЯ СТРОКА", "«" + s.quote() + "»", width, GREEN);
-                if (!s.roast().isBlank()) addPages(pages, f, "ПАНЧ СУДЬИ", s.roast(), width, PINK);
-            }
-            verdictPages = pages;
-            verdictWidth = width;
-            pageIndex = Math.min(pageIndex, verdictPages.size() - 1);
-        }
-        var page = verdictPages.get(pageIndex);
-        g.drawString(f, fit(f, page.title(), width - 28), x, y, page.color(), false);
-        int textY = y + 13;
-        for (int i = 0; i < page.lines().size(); i++) {
-            g.drawString(f, page.lines().get(i), x, textY + i * 10, CREAM, false);
-        }
-        if (!page.roast().isEmpty()) {
-            int roastY = textY + 10 * page.lines().size() + 2;
-            g.drawString(f, "ПАНЧ СУДЬИ", x, roastY, PINK, false);
-            for (int i = 0; i < page.roast().size(); i++) {
-                g.drawString(f, page.roast().get(i), x, roastY + 12 + i * 10, CREAM, false);
-            }
-        }
-        if (verdictPages.size() > 1) {
-            String label = (pageIndex + 1) + "/" + verdictPages.size();
-            g.drawString(f, label, x + width - f.width(label), y, MUTED, false);
-        }
-    }
-
-    private static void addPages(List<VerdictPage> pages, Font f, String title, String value, int width, int color) {
-        var lines = f.split(Component.literal(value), width);
-        for (int i = 0; i < Math.max(1, lines.size()); i += 5) {
-            pages.add(new VerdictPage(title, lines.subList(i, Math.min(i + 5, lines.size())), color, List.of()));
-        }
     }
 
     private static String fit(Font f, String str, int width) {

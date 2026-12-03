@@ -1,5 +1,11 @@
 package ru.minemod.rapbattle;
 
+import com.google.gson.Gson;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 public final class BattleTimeline {
@@ -10,19 +16,21 @@ public final class BattleTimeline {
     public static final int MAX_ROUNDS = 5;
     public record Beat(String id, int bpm) {}
 
-    private static final Beat[][] TRACKS = {
-        {new Beat("cypher", 90), new Beat("lowkey", 88), new Beat("clash", 92),
-            new Beat("lyrics", 81), new Beat("now", 93), new Beat("last_prayer", 89), new Beat("boom_bap_2", 91),
-            new Beat("reason", 100), new Beat("lighty", 101), new Beat("crystals", 100), new Beat("lolikkk", 90),
-            new Beat("mavrody", 93)},
-        {new Beat("bloodless", 136), new Beat("chain", 144),
-            new Beat("peace", 140), new Beat("outbreak", 130), new Beat("noah", 135), new Beat("membership", 145),
-            new Beat("hope", 137), new Beat("xoi", 132), new Beat("zhoree", 148), new Beat("buckingham", 130),
-            new Beat("nothing", 140)},
-        {new Beat("runner", 160), new Beat("anxiety", 162),
-            new Beat("fly", 170), new Beat("error", 180), new Beat("roblik", 167), new Beat("sotka", 157),
-            new Beat("nasha_skazka", 174), new Beat("trill", 175), new Beat("esquire", 156)}
-    };
+    public record Recording(String id, String artist, String title, int bpm) {}
+    public static final List<Recording> CATALOG;
+    private static final List<List<Beat>> TRACKS;
+
+    static {
+        try (var reader = new InputStreamReader(Objects.requireNonNull(
+                BattleTimeline.class.getResourceAsStream("/rapbattle/tracks.json")), StandardCharsets.UTF_8)) {
+            CATALOG = List.copyOf(Arrays.asList(new Gson().fromJson(reader, Recording[].class)));
+        } catch (java.io.IOException error) {
+            throw new ExceptionInInitializerError(error);
+        }
+        TRACKS = java.util.stream.IntStream.rangeClosed(1, 3).mapToObj(tier -> CATALOG.stream()
+            .filter(r -> (r.bpm() <= 110 ? 1 : r.bpm() <= 150 ? 2 : 3) == tier)
+            .map(r -> new Beat(r.id(), r.bpm())).toList()).toList();
+    }
 
     private BattleTimeline() {}
 
@@ -42,7 +50,7 @@ public final class BattleTimeline {
     }
 
     public static java.util.List<Beat> tracks(int tier) {
-        return java.util.List.of(TRACKS[tier - 1]);
+        return TRACKS.get(tier - 1);
     }
 
     static Beat select(UUID id, int tier, String preferred) {
@@ -50,9 +58,9 @@ public final class BattleTimeline {
     }
 
     private static Beat track(UUID id, int tier) {
-        if (tier < 1 || tier > TRACKS.length) throw new IllegalArgumentException("Invalid difficulty " + tier);
-        Beat[] tracks = TRACKS[tier - 1];
-        return tracks[Math.floorMod(id.hashCode(), tracks.length)];
+        if (tier < 1 || tier > TRACKS.size()) throw new IllegalArgumentException("Invalid difficulty " + tier);
+        var tracks = tracks(tier);
+        return tracks.get(Math.floorMod(id.hashCode(), tracks.size()));
     }
 
     public static String trackId(UUID id, int tier) {

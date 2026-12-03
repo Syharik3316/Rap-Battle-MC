@@ -88,17 +88,21 @@ public final class OnlineDuels {
                             options.guestFirst());
             bpm = beat.bpm();
             int turns = options.rounds() * 2;
-            cues =
-                    options.free()
-                            ? Collections.nCopies(turns * 4, "")
-                            : RhymeDeck.onlineCues(turns, new Random(id.getLeastSignificantBits()));
+            if (options.free()) {
+                cues = Collections.nCopies(turns * 4, "");
+            } else {
+                var recent = VerseBook.recentCues(p[0]);
+                recent.addAll(VerseBook.recentCues(p[1]));
+                cues = RhymeDeck.onlineCues(turns, recent, new Random(id.getLeastSignificantBits()));
+                for (var player : p) VerseBook.remember(player, cues);
+            }
             written = new int[turns];
             audio = new byte[turns][];
             words = new String[turns];
             start = System.nanoTime() + 2 * SEC;
             date = System.currentTimeMillis();
             for (var player : p) BattleAdvancements.award(player, "root");
-            deadline = turnStart(turns) + 18 * SEC;
+            deadline = turnStart(turns) + 36 * SEC;
             show(-1, "");
         }
     }

@@ -11,7 +11,7 @@ import java.util.*;
 import java.util.zip.*;
 
 public final class OnlineArchive {
-    public static final int MAX_FILE = 4_200_000;
+    public static final int MAX_FILE = 4_600_000;
     private static final Gson JSON = new Gson();
 
     public record Entry(
@@ -120,8 +120,8 @@ public final class OnlineArchive {
                 || e.guestId == null
                 || e.options == null
                 || !e.options.valid()
-                || e.bpm < 81
-                || e.bpm > 180
+                || e.bpm < 70
+                || e.bpm > 210
                 || e.cues.size() != e.options.rounds() * 8
                 || e.words.size() != e.options.rounds() * 2)
             throw new IOException("Invalid duel metadata");
@@ -155,7 +155,7 @@ public final class OnlineArchive {
             var entry = header(zip);
             var waves = new ArrayList<byte[]>();
             for (int i = 0; i < entry.options.rounds() * 2; i++)
-                waves.add(read(zip, "turn-" + (i + 1) + ".wav", 400000));
+                waves.add(read(zip, "turn-" + (i + 1) + ".wav", turnBytes(entry.bpm()) + 44));
             return new Replay(entry, List.copyOf(waves));
         }
     }

@@ -37,20 +37,22 @@ public final class JudgeTest {
             RapSettings.load(temp);
             require(RapSettings.savedJudgeKey(custom).isEmpty() && !Files.readString(path).contains("judge.savedKey"),
                 "Clearing the key also removes its persisted value.");
+            require(JudgeProfile.Mode.FAST.timeout() == 30 && JudgeProfile.Mode.BALANCED.timeout() == 70
+                && JudgeProfile.Mode.ACCURATE.timeout() == 110, "Double each judge's request budget.");
             verifyLlmRequests();
 
             for (String line : List.of("е е коса коса", "коса скала зола гитара коса скала зола гитара коса скала зола гитара",
                     "снежок порог вокзал металл")) {
                 var verdict = evaluate(line, 100, 100, 4);
-                require(!verdict.playerWon() && verdict.reason().contains("снизили оценку"), verdict.reason());
+                require(!verdict.playerWon() && verdict.reason().contains("Пластинку заело"), verdict.reason());
             }
             require(evaluate("Снежок навалился на старый порог. Я вышел на сцену и сразу замолк. "
                     + "Ты искал мой голос, пока я взорвал вокзал. А бас высекает искры, будто расплавленный металл.",
                     85, 82, 3).playerWon(), "Varied lyrics and timing should still be able to win.");
             var soundOnly = evaluate("", 100, 100, 4);
-            require(soundOnly.reason().startsWith("У тебя 44,") && !soundOnly.llm(), "Limit scores without a transcript.");
+            require(soundOnly.playerWon() && soundOnly.quote().isEmpty() && !soundOnly.llm(), "Limit scores without a transcript.");
             for (var boss : BossBattle.values()) {
-                var plan = RhymeDeck.scripted(boss.bars, new java.util.Random(19));
+                var plan = RhymeDeck.scripted(boss.bars, java.util.Set.of(), new java.util.Random(19));
                 require(plan.bars().size() == (boss == BossBattle.DRAGON ? 5 : 4)
                     && plan.playerRhymes().stream().allMatch(row -> row.size() == 4), "Boss scripts fit the battle packet.");
                 require(BattleTimeline.tracks(3).contains(boss.track), "Boss uses an installed beat.");
@@ -67,7 +69,7 @@ public final class JudgeTest {
         var fixture = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         var received = new java.util.concurrent.atomic.AtomicReference<com.google.gson.JsonObject>();
         String quote = "у крипера фитиль в отпуске";
-        String verdict = "{\"winner\":\"player\",\"reason\":\"Панч в долю\",\"quote\":\"" + quote + "\",\"roast\":\"Фитиль взял отгул\"}";
+        String verdict = "{\"winner\":\"player\",\"reason\":\"По простому правилу этого достаточно. Панч в долю\",\"quote\":\"" + quote + "\",\"roast\":\"Фитиль взял отгул\"}";
         fixture.createContext("/", exchange -> {
             try (exchange) {
                 received.set(com.google.gson.JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(),
@@ -90,10 +92,12 @@ public final class JudgeTest {
                     var result = BattleJudge.judge(new RapSettings.JudgeAccess(profile, ""), "Крипер",
                         List.of("фитиль"), List.of("куплет"), List.of(List.of("", "", "", "")), takes).join();
                     var payload = received.get();
+                    require(payload.has("response_format") == (connection == JudgeProfile.Connection.LOCAL),
+                        "Request a constrained verdict from local models without changing remote API contracts.");
                     String system = connection == JudgeProfile.Connection.ANTHROPIC ? payload.get("system").getAsString()
                         : payload.getAsJsonArray("messages").get(0).getAsJsonObject().get("content").getAsString();
                     require(system.contains(criticism.rubric()) && result.llm() && result.playerWon()
-                        && result.quote().equals(quote), "Send the selected rubric and display the actual model quote.");
+                        && result.quote().equals(quote) && result.reason().equals("Панч в долю"), "Send the selected rubric and display the actual model quote.");
                 }
             }
         } finally {
