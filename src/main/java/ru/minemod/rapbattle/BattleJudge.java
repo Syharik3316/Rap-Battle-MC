@@ -53,6 +53,38 @@ public final class BattleJudge {
             && takes.stream().anyMatch(take -> take.voice() > 0);
     }
 
+    public static CompletableFuture<String> testConnection(JudgeProfile profile, String key) {
+        var access = new RapSettings.JudgeAccess(profile, key.isBlank() && !profile.keyEnv().isBlank()
+            ? System.getenv().getOrDefault(profile.keyEnv(), "") : key);
+        return request(access, "Ответь одним словом: OK.", "Проверка соединения.", 80)
+            .thenApply(reply -> {
+                if (content(reply, profile.connection() == JudgeProfile.Connection.ANTHROPIC).isBlank()) {
+                    throw new IllegalArgumentException("Empty completion");
+                }
+                return "Модель ответила · HTTP " + reply.statusCode();
+            }).exceptionally(error -> "Ошибка · " + problem(error));
+    }
+
+    private static String problem(Throwable error) {
+        while (error instanceof java.util.concurrent.CompletionException && error.getCause() != null) error = error.getCause();
+        if (error instanceof java.net.http.HttpTimeoutException) return "истекло время запроса";
+        if (error instanceof javax.net.ssl.SSLException) return "ошибка TLS";
+        if (error instanceof java.io.IOException) return "нет соединения (" + error.getClass().getSimpleName() + ")";
+        if (error instanceof ApiFailure) return error.getMessage();
+        return "проверь адрес, модель и формат ответа";
+    }
+
+    private static final class ApiFailure extends IllegalArgumentException {
+        ApiFailure(int status) {
+            super("HTTP " + status + switch (status) {
+                case 401, 403 -> " · проверь ключ и доступ к модели";
+                case 404, 405 -> " · проверь URL и название модели";
+                case 429 -> " · лимит запросов или квота";
+                default -> "";
+            });
+        }
+    }
+
     public static CompletableFuture<Verdict> judge(String mob, List<String> prompts,
             List<String> mobVerses, List<List<String>> playerRhymes, List<BattleNetwork.Take> takes) {
         return judge(RapSettings.judgeAccess(), mob, prompts, mobVerses, playerRhymes, takes);
@@ -70,7 +102,6 @@ public final class BattleJudge {
         }
         try {
             boolean anthropic = profile.connection() == JudgeProfile.Connection.ANTHROPIC;
-            String model = profile.model();
             JsonArray rounds = new JsonArray();
             for (int i = 0; i < prompts.size(); i++) {
                 JsonObject round = new JsonObject();
@@ -89,8 +120,6 @@ public final class BattleJudge {
             transcript.addProperty("персонаж баттла", mob);
             transcript.addProperty("эталон подачи моба", BattleTimeline.targetCold(takes.size()));
             transcript.add("раунды", rounds);
-            JsonObject payload = new JsonObject();
-            payload.addProperty("model", model);
             String system = SYSTEM + switch (profile.mode()) {
                 case FAST -> "Сделай быструю оценку целиком. В reason укажи один решающий фактор в одном коротком предложении.";
                 case ACCURATE -> "Сравни каждый раунд отдельно. Отделяй рифмы и связь со строками соперника от громкости. "
@@ -98,30 +127,45 @@ public final class BattleJudge {
                     + "Коротко укажи в reason лучший приём победителя и конкретное слабое место второго участника.";
                 default -> "Сопоставь ритм, рифмы и панчи. Понижай оценку за однообразные повторы и междометия.";
             };
-            if (anthropic) payload.addProperty("max_tokens", switch (profile.mode()) {
+            int budget = switch (profile.mode()) {
                 case FAST -> 240;
                 case ACCURATE -> 480;
                 default -> 320;
-            });
-            JsonArray messages = new JsonArray();
-            if (anthropic) payload.addProperty("system", system);
-            else messages.add(message("system", system));
-            messages.add(message("user", JSON.toJson(transcript)));
-            payload.add("messages", messages);
-            HttpRequest.Builder request = HttpRequest.newBuilder(profile.address()).timeout(Duration.ofSeconds(profile.mode().timeout()))
-                    .header("Content-Type", "application/json");
-            if (anthropic) request.header("anthropic-version", "2023-06-01");
-            String key = access.key();
-            if (!key.isEmpty()) {
-                if (anthropic) request.header("x-api-key", key);
-                else request.header("Authorization", "Bearer " + key);
-            }
-            return HTTP.sendAsync(request.POST(HttpRequest.BodyPublishers.ofString(JSON.toJson(payload))).build(),
-                    HttpResponse.BodyHandlers.ofString(java.nio.charset.StandardCharsets.UTF_8))
+            };
+            return request(access, system, JSON.toJson(transcript), budget)
                     .thenApply(response -> parse(response, anthropic, profile, takes))
-                    .exceptionally(error -> local(prompts, mobVerses, playerRhymes, takes, "Резервный судья · сбой API"));
+                    .exceptionally(error -> local(prompts, mobVerses, playerRhymes, takes, "Резервный судья · " + problem(error)));
         } catch (RuntimeException error) {
             return CompletableFuture.completedFuture(local(prompts, mobVerses, playerRhymes, takes, "Резервный судья · настройки API"));
+        }
+    }
+
+    private static CompletableFuture<HttpResponse<String>> request(RapSettings.JudgeAccess access, String system,
+                                                                   String user, int budget) {
+        try {
+            JudgeProfile profile = access.profile();
+            boolean anthropic = profile.connection() == JudgeProfile.Connection.ANTHROPIC;
+            JsonObject payload = new JsonObject();
+            payload.addProperty("model", profile.model());
+            JsonArray messages = new JsonArray();
+            if (anthropic) {
+                payload.addProperty("max_tokens", budget);
+                payload.addProperty("system", system);
+            } else {
+                messages.add(message("system", system));
+            }
+            messages.add(message("user", user));
+            payload.add("messages", messages);
+            var request = HttpRequest.newBuilder(profile.address())
+                .timeout(Duration.ofSeconds(Math.max(15, profile.mode().timeout())))
+                .header("Content-Type", "application/json");
+            if (anthropic) request.header("anthropic-version", "2023-06-01");
+            if (!access.key().isEmpty()) request.header(anthropic ? "x-api-key" : "Authorization",
+                anthropic ? access.key() : "Bearer " + access.key());
+            return HTTP.sendAsync(request.POST(HttpRequest.BodyPublishers.ofString(JSON.toJson(payload))).build(),
+                HttpResponse.BodyHandlers.ofString(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (RuntimeException error) {
+            return CompletableFuture.failedFuture(error);
         }
     }
 
@@ -132,9 +176,8 @@ public final class BattleJudge {
         return message;
     }
 
-    private static Verdict parse(HttpResponse<String> reply, boolean anthropic, JudgeProfile profile,
-                                 List<BattleNetwork.Take> takes) {
-        if (reply.statusCode() / 100 != 2) throw new IllegalArgumentException("HTTP " + reply.statusCode());
+    private static String content(HttpResponse<String> reply, boolean anthropic) {
+        if (reply.statusCode() / 100 != 2) throw new ApiFailure(reply.statusCode());
         JsonObject response = JsonParser.parseString(reply.body()).getAsJsonObject();
         String content;
         if (anthropic) {
@@ -148,7 +191,13 @@ public final class BattleJudge {
             content = response.getAsJsonArray("choices").get(0).getAsJsonObject()
                     .getAsJsonObject("message").get("content").getAsString();
         }
-        content = content.strip().replaceFirst("^\u0060\u0060\u0060(?:json)?\\s*", "").replaceFirst("\\s*\u0060\u0060\u0060$", "");
+        return content;
+    }
+
+    private static Verdict parse(HttpResponse<String> reply, boolean anthropic, JudgeProfile profile,
+                                 List<BattleNetwork.Take> takes) {
+        String content = content(reply, anthropic).strip().replaceFirst("^\u0060\u0060\u0060(?:json)?\\s*", "")
+            .replaceFirst("\\s*\u0060\u0060\u0060$", "");
         JsonObject verdict = JsonParser.parseString(content).getAsJsonObject();
         String winner = verdict.get("winner").getAsString().strip().toLowerCase(Locale.ROOT);
         String reason = verdict.get("reason").getAsString().replaceAll("[\\p{Cc}§]+", " ").strip();

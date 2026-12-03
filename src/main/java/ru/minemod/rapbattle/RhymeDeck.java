@@ -53,13 +53,26 @@ final class RhymeDeck {
             bar.text().lines().map(RhymeDeck::ending).forEach(unavailable::add);
             unavailable.add(ending(bar.word()));
         }
+        return cuesFor(bars, previous, older, random, history, unavailable);
+    }
+
+    static Plan scripted(List<VerseBook.Bar> bars, Random random) {
+        Set<String> unavailable = new HashSet<>();
+        for (var bar : bars) {
+            bar.text().lines().map(RhymeDeck::ending).forEach(unavailable::add);
+        }
+        return cuesFor(bars, Set.of(), Set.of(), random, new HashSet<>(), unavailable);
+    }
+
+    private static Plan cuesFor(List<VerseBook.Bar> bars, Set<String> previous, Set<String> older, Random random,
+                                Set<String> history, Set<String> unavailable) {
         unavailable.addAll(previous);
         unavailable.addAll(older);
         List<String> families = new ArrayList<>(FAMILIES);
         Collections.shuffle(families, random);
         List<List<String>> cues = new ArrayList<>();
         var family = families.iterator();
-        for (int i = 0; i < rounds; i++) {
+        for (int i = 0; i < bars.size(); i++) {
             List<String> words = new ArrayList<>(4);
             while (words.size() < 4 && family.hasNext()) {
                 List<String> candidates = new ArrayList<>(List.of(family.next().split(" ")));

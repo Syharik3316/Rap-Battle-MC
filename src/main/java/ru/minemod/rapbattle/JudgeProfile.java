@@ -54,10 +54,23 @@ public record JudgeProfile(Mode mode, Connection connection, String endpoint, St
     }
 
     public URI address() {
-        URI uri = URI.create(endpoint);
+        URI uri;
+        try {
+            uri = URI.create(endpoint.strip());
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException("Адрес должен быть полным URL HTTP или HTTPS.");
+        }
         if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
                 || uri.getHost() == null || uri.getRawUserInfo() != null || uri.getRawFragment() != null) {
             throw new IllegalArgumentException("Адрес должен быть полным URL HTTP или HTTPS.");
+        }
+        String path = uri.getRawPath();
+        String base = path == null ? "" : path.replaceFirst("/+$", "");
+        if (base.isEmpty() || base.endsWith("/v1")) {
+            if (base.isEmpty()) base = "/v1";
+            String route = connection == Connection.ANTHROPIC ? "/messages" : "/chat/completions";
+            return URI.create(uri.getScheme() + "://" + uri.getRawAuthority() + base + route
+                + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery()));
         }
         return uri;
     }

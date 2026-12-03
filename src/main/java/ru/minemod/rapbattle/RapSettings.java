@@ -64,6 +64,29 @@ public final class RapSettings {
         return values.getProperty(key, fallback).strip();
     }
 
+    public record BattleOptions(boolean freestyle, boolean recording, String easy, String medium, String hard) {
+        public String track(int tier) {
+            return switch (tier) { case 1 -> easy; case 2 -> medium; default -> hard; };
+        }
+    }
+
+    public static BattleOptions battleOptions() {
+        Properties snapshot = values;
+        return new BattleOptions(Boolean.parseBoolean(snapshot.getProperty("battle.freestyle", "false")),
+            Boolean.parseBoolean(snapshot.getProperty("battle.recording", "false")),
+            snapshot.getProperty("battle.track.1", ""), snapshot.getProperty("battle.track.2", ""),
+            snapshot.getProperty("battle.track.3", ""));
+    }
+
+    public static synchronized void saveBattleOptions(BattleOptions options) throws IOException {
+        var edited = new Properties();
+        edited.putAll(values);
+        edited.setProperty("battle.freestyle", Boolean.toString(options.freestyle()));
+        edited.setProperty("battle.recording", Boolean.toString(options.recording()));
+        for (int tier = 1; tier <= 3; tier++) edited.setProperty("battle.track." + tier, options.track(tier));
+        write(edited);
+    }
+
     public static String secret(String setting, String fallback) {
         String env = get(setting, fallback);
         return env.isBlank() ? "" : System.getenv().getOrDefault(env, "").strip();
@@ -114,7 +137,6 @@ public final class RapSettings {
             throw new IllegalArgumentException("Укажи имя переменной окружения без пробелов.");
         }
         if (!key.matches("[\\x21-\\x7e]*")) throw new IllegalArgumentException("В API-ключе есть недопустимые символы.");
-        if (file == null) throw new IOException("Rap Battle settings path unavailable");
         var edited = new Properties();
         edited.putAll(values);
         edited.setProperty("judge.mode", profile.mode().name().toLowerCase(java.util.Locale.ROOT));
@@ -123,6 +145,14 @@ public final class RapSettings {
         edited.setProperty("judge.endpoint", profile.endpoint());
         edited.setProperty("judge.model", profile.model());
         edited.setProperty("judge.keyEnv", profile.keyEnv());
+        write(edited);
+        sessionKey = key;
+        sessionEndpoint = profile.endpoint();
+        sessionConnection = profile.connection();
+    }
+
+    private static void write(Properties edited) throws IOException {
+        if (file == null) throw new IOException("Rap Battle settings path unavailable");
         Path temporary = Files.createTempFile(file.getParent(), "rapbattle-", ".properties");
         try {
             try (Writer output = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8)) {
@@ -137,8 +167,5 @@ public final class RapSettings {
             Files.deleteIfExists(temporary);
         }
         values = edited;
-        sessionKey = key;
-        sessionEndpoint = profile.endpoint();
-        sessionConnection = profile.connection();
     }
 }

@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.minemod.rapbattle'
-version = '1.4.0'
+version = '1.5.0'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 minecraft {
@@ -25,7 +25,10 @@ processResources {
     }
 }
 
-jar.finalizedBy('reobfJar')
+jar {
+    manifest.attributes('MixinConfigs': 'rapbattle.mixins.json')
+    finalizedBy('reobfJar')
+}
 
 ['client.VoiceMeterTest', 'client.VoiceInputTest', 'client.MobVerseTest', 'RhymeDeckTest', 'JudgeTest'].each { testClass ->
     def verify = tasks.register("run${testClass.tokenize('.').last()}", JavaExec) {

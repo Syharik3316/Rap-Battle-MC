@@ -148,7 +148,12 @@ final class VerseBook {
             type.toString());
         String recent = history.getString("recent");
         MobCategory category = mob.getType().getCategory();
-        RhymeDeck.Plan plan = draw(type.getPath(), category == MobCategory.CREATURE || category == MobCategory.AMBIENT, tier, words(recent),
+        boolean passive = category == MobCategory.CREATURE || category == MobCategory.AMBIENT;
+        var candidates = new java.util.ArrayList<>(signature(type.getPath(), passive));
+        candidates.addAll(EncoreVerses.forMob(type.getPath(), passive));
+        var cyphers = new java.util.ArrayList<>(CYPHER);
+        cyphers.addAll(EncoreVerses.forMob(type.getPath(), false));
+        RhymeDeck.Plan plan = RhymeDeck.draw(candidates, cyphers, tier, words(recent),
             words(history.getString("older")), new Random(mob.getRandom().nextLong()));
         history.putString("older", recent);
         history.putString("recent", String.join(" ", plan.history()));

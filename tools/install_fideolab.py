@@ -27,6 +27,25 @@ TRACKS = [
     ("Anxiety", "HITREVSKY", 162, 8, "Anxiety.mp3"),
     ("Fly", "cekvencia", 170, 8, "Fly.mp3"),
     ("Error", "FancyJprod", 180, 20, "error-180.mp3"),
+    ("Last Prayer", "BapLab", 89, 12, "last-prayer-89.mp3"),
+    ("Boom Bap 2", "BapLab", 91, 12, "boom-bap-2-91.mp3"),
+    ("Reason", "flowtape prod", 100, 4, "Reason.mp3"),
+    ("Lighty", "flowtape prod", 101, 4, "Lighty.mp3"),
+    ("Crystals", "flowtape prod", 100, 8, "Crystals.mp3"),
+    ("Lolikkk", "cekvencia", 90, 4, "Lolikkk.mp3"),
+    ("Mavrody", "FRENCO", 93, 8, "Mavrody.mp3"),
+    ("Noah", "flowtape prod", 135, 8, "Noah.mp3"),
+    ("Membership", "flowtape prod", 145, 8, "Membership.mp3"),
+    ("Hope", "devilishchef", 137, 8, "Hope.mp3"),
+    ("XOI", "cekvencia", 132, 8, "XOI.mp3"),
+    ("Zhoree", "cekvencia", 148, 8, "Zhoree.mp3"),
+    ("Buckingham", "FRENCO", 130, 8, "Buckingham.mp3"),
+    ("NOTHING", "HITREVSKY", 140, 16, "NOTHING.mp3"),
+    ("Roblik", "cekvencia", 167, 4, "Roblik.mp3"),
+    ("Sotka", "devilishchef", 157, 4, "Sotka.mp3"),
+    ("Nasha Skazka", "FRENCO", 174, 16, "Nasha Skazka.mp3"),
+    ("Trill", "tsukuyomi", 175, 16, "Trill.mp3"),
+    ("Esquire", "tsukuyomi", 156, 8, "Esquire.mp3"),
 ]
 PACK = "FIDEOLAB-RapBattle.zip"
 
@@ -47,7 +66,7 @@ def enable_pack(profile):
 
 def prepare_track(temp, ffmpeg, route, track):
     title, artist, bpm, intro_bars, filename = track
-    ident = title.lower()
+    ident = title.lower().replace(" ", "_")
     url = "https://fideolab.com/beats/" + quote(filename)
     print(f"{artist} — {title} ({bpm} BPM)", flush=True)
     source = temp / (ident + ".mp3")
@@ -85,7 +104,7 @@ def main():
         catalog = []
         with zipfile.ZipFile(temp / PACK, "w") as archive:
             archive.writestr("pack.mcmeta", json.dumps({"pack": {"pack_format": 15,
-                             "description": "13 beats by FIDEOLAB artists"}}))
+                             "description": f"{len(tracks)} beats by FIDEOLAB artists"}}))
             for out, track in tracks:
                 ident = track["id"]
                 archive.write(out, "assets/rapbattle/sounds/beats/" + ident + ".ogg")

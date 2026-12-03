@@ -5,6 +5,8 @@ import java.util.List;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Mob;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.network.NetworkDirection;
@@ -15,13 +17,14 @@ import ru.minemod.rapbattle.client.BattleClient;
 
 public final class BattleNetwork {
     public static final int MAX_VERSE = 384;
-    private static final String VERSION = "6";
+    private static final String VERSION = "7";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
         ResourceLocation.fromNamespaceAndPath(RapBattle.ID, "duel"), () -> VERSION, VERSION::equals, VERSION::equals);
 
     public record State(UUID battleId, String phase, int mobEntityId, String mobName,
                         int tier, int wins, List<String> prompts, List<String> mobVerses, List<List<String>> playerRhymes, String reason,
-                        String judgeName, String quote, String roast, int cold, boolean llm) {
+                        String judgeName, String quote, String roast, int cold, boolean llm,
+                        int goal, String track, int bpm, boolean freestyle, String boss, String mobType) {
         private void write(FriendlyByteBuf buf) {
             buf.writeUUID(battleId);
             buf.writeUtf(phase, 12);
@@ -29,7 +32,8 @@ public final class BattleNetwork {
             buf.writeUtf(mobName, 128);
             buf.writeByte(tier);
             buf.writeVarInt(wins);
-            for (int i = 0; i < tier; i++) {
+            buf.writeByte(prompts.size());
+            for (int i = 0; i < prompts.size(); i++) {
                 buf.writeUtf(prompts.get(i), 64);
                 buf.writeUtf(mobVerses.get(i), MAX_VERSE);
                 for (String cue : playerRhymes.get(i)) buf.writeUtf(cue, 32);
@@ -40,6 +44,12 @@ public final class BattleNetwork {
             buf.writeUtf(roast, 256);
             buf.writeByte(cold);
             buf.writeBoolean(llm);
+            buf.writeByte(goal);
+            buf.writeUtf(track, 48);
+            buf.writeVarInt(bpm);
+            buf.writeBoolean(freestyle);
+            buf.writeUtf(boss, 32);
+            buf.writeUtf(mobType, 128);
         }
 
         private static State read(FriendlyByteBuf buf) {
@@ -47,18 +57,20 @@ public final class BattleNetwork {
             String phase = buf.readUtf(12);
             int entity = buf.readVarInt();
             String name = buf.readUtf(128);
-            int tier = readCount(buf);
+            int tier = buf.readUnsignedByte();
             int wins = buf.readVarInt();
-            var prompts = new java.util.ArrayList<String>(tier);
-            var verses = new java.util.ArrayList<String>(tier);
-            var cues = new java.util.ArrayList<List<String>>(tier);
-            for (int i = 0; i < tier; i++) {
+            int rounds = readCount(buf);
+            var prompts = new java.util.ArrayList<String>(rounds);
+            var verses = new java.util.ArrayList<String>(rounds);
+            var cues = new java.util.ArrayList<List<String>>(rounds);
+            for (int i = 0; i < rounds; i++) {
                 prompts.add(buf.readUtf(64));
                 verses.add(buf.readUtf(MAX_VERSE));
                 cues.add(List.of(buf.readUtf(32), buf.readUtf(32), buf.readUtf(32), buf.readUtf(32)));
             }
             return new State(id, phase, entity, name, tier, wins, List.copyOf(prompts), List.copyOf(verses), List.copyOf(cues),
-                buf.readUtf(1024), buf.readUtf(128), buf.readUtf(160), buf.readUtf(256), buf.readByte(), buf.readBoolean());
+                buf.readUtf(1024), buf.readUtf(128), buf.readUtf(160), buf.readUtf(256), buf.readByte(), buf.readBoolean(),
+                buf.readUnsignedByte(), buf.readUtf(48), buf.readVarInt(), buf.readBoolean(), buf.readUtf(32), buf.readUtf(128));
         }
     }
 
@@ -70,14 +82,14 @@ public final class BattleNetwork {
 
     private static int readCount(FriendlyByteBuf buf) {
         int count = buf.readUnsignedByte();
-        if (count < 1 || count > 3) throw new IllegalArgumentException("Invalid round count");
+        if (count < 1 || count > BattleTimeline.MAX_ROUNDS) throw new IllegalArgumentException("Invalid round count");
         return count;
     }
 
     private record Submission(UUID battleId, List<Take> takes) {
         private void write(FriendlyByteBuf buf) {
             buf.writeUUID(battleId);
-            if (takes.isEmpty() || takes.size() > 3) throw new IllegalArgumentException("Invalid round count");
+            if (takes.isEmpty() || takes.size() > BattleTimeline.MAX_ROUNDS) throw new IllegalArgumentException("Invalid round count");
             buf.writeByte(takes.size());
             for (Take take : takes) {
                 buf.writeUtf(take.transcript(), MAX_VERSE);
@@ -99,6 +111,8 @@ public final class BattleNetwork {
     }
 
     private record Leave(UUID battleId) {}
+    public record Thought(ResourceLocation dimension, int entity, double x, double y, double z, String text) {}
+    private record Freeze(ResourceLocation dimension, boolean frozen) {}
 
     static void register() {
         CHANNEL.messageBuilder(State.class, 0, NetworkDirection.PLAY_TO_CLIENT)
@@ -112,10 +126,54 @@ public final class BattleNetwork {
         CHANNEL.messageBuilder(Leave.class, 2, NetworkDirection.PLAY_TO_SERVER)
             .encoder((msg, buf) -> buf.writeUUID(msg.battleId())).decoder(buf -> new Leave(buf.readUUID()))
             .consumerMainThread((msg, ctx) -> BattleManager.leave(ctx.get().getSender(), msg.battleId())).add();
+        CHANNEL.messageBuilder(Thought.class, 3, NetworkDirection.PLAY_TO_CLIENT)
+            .encoder((msg, buf) -> {
+                buf.writeResourceLocation(msg.dimension());
+                buf.writeVarInt(msg.entity());
+                buf.writeDouble(msg.x());
+                buf.writeDouble(msg.y());
+                buf.writeDouble(msg.z());
+                buf.writeUtf(msg.text(), 160);
+            })
+            .decoder(buf -> new Thought(buf.readResourceLocation(), buf.readVarInt(), buf.readDouble(), buf.readDouble(),
+                buf.readDouble(), buf.readUtf(160)))
+            .consumerMainThread((msg, ctx) -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> BattleClient.thought(msg))).add();
+        CHANNEL.messageBuilder(Freeze.class, 4, NetworkDirection.PLAY_TO_CLIENT)
+            .encoder((msg, buf) -> {
+                buf.writeResourceLocation(msg.dimension());
+                buf.writeBoolean(msg.frozen());
+            })
+            .decoder(buf -> new Freeze(buf.readResourceLocation(), buf.readBoolean()))
+            .consumerMainThread((msg, ctx) -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> BattleClient.freeze(msg.dimension(), msg.frozen()))).add();
+        CHANNEL.messageBuilder(Preferences.class, 5, NetworkDirection.PLAY_TO_SERVER)
+            .encoder((msg, buf) -> {
+                buf.writeBoolean(msg.freestyle());
+                buf.writeUtf(msg.easy(), 48);
+                buf.writeUtf(msg.medium(), 48);
+                buf.writeUtf(msg.hard(), 48);
+            })
+            .decoder(buf -> new Preferences(buf.readBoolean(), buf.readUtf(48), buf.readUtf(48), buf.readUtf(48)))
+            .consumerMainThread((msg, ctx) -> BattleManager.preferences(ctx.get().getSender(), msg)).add();
     }
 
     static void send(ServerPlayer player, State state) {
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), state);
+    }
+
+    static void freeze(ServerLevel level, boolean frozen) {
+        for (ServerPlayer player : level.players()) freeze(player, frozen);
+    }
+
+    static void freeze(ServerPlayer player, boolean frozen) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new Freeze(player.level().dimension().location(), frozen));
+    }
+
+    static void thought(Mob mob, String text) {
+        var target = new PacketDistributor.TargetPoint(mob.getX(), mob.getY(), mob.getZ(), 28, mob.level().dimension());
+        CHANNEL.send(PacketDistributor.NEAR.with(() -> target), new Thought(mob.level().dimension().location(),
+            mob.getId(), mob.getX(), mob.getY(1) + .25, mob.getZ(), text));
     }
 
     public static void submit(UUID battleId, List<Take> takes) {
@@ -124,5 +182,13 @@ public final class BattleNetwork {
 
     public static void leave(UUID battleId) {
         CHANNEL.sendToServer(new Leave(battleId));
+    }
+
+    record Preferences(boolean freestyle, String easy, String medium, String hard) {
+        String track(int tier) { return switch (tier) { case 1 -> easy; case 2 -> medium; default -> hard; }; }
+    }
+
+    public static void preferences(RapSettings.BattleOptions options) {
+        CHANNEL.sendToServer(new Preferences(options.freestyle(), options.easy(), options.medium(), options.hard()));
     }
 }

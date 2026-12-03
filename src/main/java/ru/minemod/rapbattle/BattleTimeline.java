@@ -7,15 +7,21 @@ public final class BattleTimeline {
     public static final int MOB_BEATS = 16;
     public static final int LIVE_BEATS = 16;
     public static final int ROUND_BEATS = MOB_BEATS + LIVE_BEATS;
-    private record Beat(String id, int bpm) {}
+    public static final int MAX_ROUNDS = 5;
+    public record Beat(String id, int bpm) {}
 
     private static final Beat[][] TRACKS = {
         {new Beat("cypher", 90), new Beat("lowkey", 88), new Beat("clash", 92),
-            new Beat("lyrics", 81), new Beat("now", 93)},
+            new Beat("lyrics", 81), new Beat("now", 93), new Beat("last_prayer", 89), new Beat("boom_bap_2", 91),
+            new Beat("reason", 100), new Beat("lighty", 101), new Beat("crystals", 100), new Beat("lolikkk", 90),
+            new Beat("mavrody", 93)},
         {new Beat("bloodless", 136), new Beat("chain", 144),
-            new Beat("peace", 140), new Beat("outbreak", 130)},
+            new Beat("peace", 140), new Beat("outbreak", 130), new Beat("noah", 135), new Beat("membership", 145),
+            new Beat("hope", 137), new Beat("xoi", 132), new Beat("zhoree", 148), new Beat("buckingham", 130),
+            new Beat("nothing", 140)},
         {new Beat("runner", 160), new Beat("anxiety", 162),
-            new Beat("fly", 170), new Beat("error", 180)}
+            new Beat("fly", 170), new Beat("error", 180), new Beat("roblik", 167), new Beat("sotka", 157),
+            new Beat("nasha_skazka", 174), new Beat("trill", 175), new Beat("esquire", 156)}
     };
 
     private BattleTimeline() {}
@@ -29,8 +35,18 @@ public final class BattleTimeline {
             case 1 -> 40;
             case 2 -> 55;
             case 3 -> 70;
+            case 4 -> 73;
+            case 5 -> 76;
             default -> throw new IllegalArgumentException("Invalid difficulty " + tier);
         };
+    }
+
+    public static java.util.List<Beat> tracks(int tier) {
+        return java.util.List.of(TRACKS[tier - 1]);
+    }
+
+    static Beat select(UUID id, int tier, String preferred) {
+        return tracks(tier).stream().filter(beat -> beat.id().equals(preferred)).findFirst().orElseGet(() -> track(id, tier));
     }
 
     private static Beat track(UUID id, int tier) {

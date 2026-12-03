@@ -29,7 +29,7 @@ public final class MobVerseTest {
         for (int tier = 1; tier <= 3; tier++) {
             var tracks = new java.util.HashSet<String>();
             for (int seed = 0; seed < 100; seed++) tracks.add(BattleTimeline.trackId(new UUID(0, seed), tier));
-            require(tracks.size() == (tier == 1 ? 5 : 4), "Each tier has its own rotation.");
+            require(tracks.size() == BattleTimeline.tracks(tier).size() && tracks.size() >= 9, "Each tier has its own rotation.");
         }
         require(BattleTimeline.degrees(0) == 30 && BattleTimeline.degrees(50) == -15
             && BattleTimeline.degrees(100) == -60, "Hot, frost threshold, and cold match the thermometer scale.");

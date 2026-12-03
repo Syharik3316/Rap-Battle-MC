@@ -14,6 +14,9 @@ public final class JudgeTest {
             var old = RapSettings.judgeProfile();
             require(old.mode() == JudgeProfile.Mode.BALANCED && old.connection() == JudgeProfile.Connection.LOCAL,
                 "Existing Ollama config should migrate to Balanced.");
+            var base = new JudgeProfile(JudgeProfile.Mode.BALANCED, JudgeProfile.Connection.OPENAI,
+                "https://example.test/v1/", "fixture", "TEST_JUDGE_KEY");
+            require(base.address().getPath().equals("/v1/chat/completions"), "Complete a common OpenAI base URL.");
             var custom = new JudgeProfile(JudgeProfile.Mode.ACCURATE, JudgeProfile.Connection.ANTHROPIC,
                 "https://example.test/judge", "fixture", "TEST_JUDGE_KEY");
             RapSettings.saveJudge(custom, "session-fixture");
@@ -35,6 +38,13 @@ public final class JudgeTest {
                     85, 82, 3).playerWon(), "Varied lyrics and timing should still be able to win.");
             var soundOnly = evaluate("", 100, 100, 4);
             require(soundOnly.reason().startsWith("У тебя 44,") && !soundOnly.llm(), "Limit scores without a transcript.");
+            for (var boss : BossBattle.values()) {
+                var plan = RhymeDeck.scripted(boss.bars, new java.util.Random(19));
+                require(plan.bars().size() == (boss == BossBattle.DRAGON ? 5 : 4)
+                    && plan.playerRhymes().stream().allMatch(row -> row.size() == 4), "Boss scripts fit the battle packet.");
+                require(BattleTimeline.tracks(3).contains(boss.track), "Boss uses an installed beat.");
+                require(plan.bars().stream().allMatch(bar -> bar.text().lines().count() == 4), "Playable boss verses.");
+            }
         } finally {
             Files.deleteIfExists(path);
             Files.deleteIfExists(temp);

@@ -20,7 +20,9 @@ import ru.minemod.rapbattle.BattleTimeline;
 
 @Mod.EventBusSubscriber(modid = "rapbattle", value = Dist.CLIENT)
 public final class BattleRecord {
-    private record Track(String id, String artist, String title, int bpm) {}
+    record Track(String id, String artist, String title, int bpm) {
+        String label() { return artist + " — " + title + " · " + bpm + " BPM"; }
+    }
     private record Catalog(List<Track> tracks) {}
     private final Track track;
     private BeatStream playing;
@@ -28,21 +30,19 @@ public final class BattleRecord {
     private long requested;
     private long epoch;
 
-    BattleRecord(UUID battleId, int tier) {
-        String id = BattleTimeline.trackId(battleId, tier);
-        track = findTrack(id, BattleTimeline.bpm(battleId, tier));
+    BattleRecord(String id, int bpm) {
+        track = catalog().stream().filter(t -> id.equals(t.id()) && t.bpm() == bpm).findFirst().orElse(null);
     }
 
-    private static Track findTrack(String id, int bpm) {
+    static List<Track> catalog() {
         var catalog = Minecraft.getInstance().getResourceManager().getResource(
                 ResourceLocation.fromNamespaceAndPath("rapbattle", "fideolab.json"));
-        if (catalog.isEmpty()) return null;
+        if (catalog.isEmpty()) return List.of();
         try (Reader reader = catalog.get().openAsReader()) {
-            return new Gson().fromJson(reader, Catalog.class).tracks().stream()
-                    .filter(t -> t != null && id.equals(t.id()) && t.bpm() == bpm).findFirst().orElse(null);
+            return List.copyOf(new Gson().fromJson(reader, Catalog.class).tracks());
         } catch (Exception error) {
             LogUtils.getLogger().warn("Could not read the rap battle music catalog", error);
-            return null;
+            return List.of();
         }
     }
 
@@ -62,7 +62,7 @@ public final class BattleRecord {
 
     String credit() {
         return track == null ? "Для музыки нужен ресурспак FIDEOLAB"
-                : track.artist() + " — " + track.title() + " · " + track.bpm() + " BPM";
+                : track.label();
     }
 
     void start() {
@@ -88,7 +88,10 @@ public final class BattleRecord {
 
     void voice(Entity mob, int line, int word, boolean rhyme) {
         if (mob == null || mob.isSilent()) return;
-        var type = BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType());
+        voice(BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()), line, word, rhyme);
+    }
+
+    void voice(ResourceLocation type, int line, int word, boolean rhyme) {
         String path = type.getPath();
         String vocal = switch (path) {
             case "mooshroom" -> "cow.ambient";

@@ -19,6 +19,7 @@ import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import ru.minemod.rapbattle.JudgeProfile;
+import ru.minemod.rapbattle.BattleJudge;
 import ru.minemod.rapbattle.JudgeProfile.Connection;
 import ru.minemod.rapbattle.JudgeProfile.Mode;
 import ru.minemod.rapbattle.RapBattle;
@@ -97,10 +98,16 @@ public final class JudgeSettingsScreen extends Screen {
         setDraft();
         refreshControls();
 
+        int third = (panelWidth - 8) / 3;
         addRenderableWidget(Button.builder(Component.literal("Сохранить"), button -> save())
-            .bounds(left, top + 178, half, 20).build());
+            .bounds(left, top + 178, third, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Тест API"), this::test)
+            .bounds(left + third + 4, top + 178, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Назад"), button -> onClose())
-            .bounds(left + half + 8, top + 178, panelWidth - half - 8, 20).build());
+            .bounds(left + 2 * (third + 4), top + 178, third, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Музыка и записи"), button ->
+            minecraft.setScreen(new BattleOptionsScreen(this)))
+            .bounds(Math.max(4, width - 122), 4, 118, 18).build());
     }
 
     private EditBox field(int x, int y, int width, String label, int limit) {
@@ -135,14 +142,43 @@ public final class JudgeSettingsScreen extends Screen {
     private void save() {
         Draft draft = readDraft();
         try {
-            RapSettings.saveJudge(new JudgeProfile(mode, connection, draft.endpoint().strip(),
-                draft.model().strip(), draft.keyEnv().strip()), draft.key().strip());
+            var profile = profile(draft);
+            RapSettings.saveJudge(profile, draft.key().strip());
             onClose();
         } catch (IllegalArgumentException invalid) {
             error = invalid.getMessage();
         } catch (IOException failure) {
             error = "Не удалось записать настройки Rap Battle.";
         }
+    }
+
+    private JudgeProfile profile(Draft draft) {
+        return new JudgeProfile(mode, connection, draft.endpoint().strip(), draft.model().strip(), draft.keyEnv().strip());
+    }
+
+    private void test(Button button) {
+        if (mode == Mode.RULES) {
+            error = "Выбери режим с LLM для проверки API.";
+            return;
+        }
+        Draft draft = readDraft();
+        var profile = profile(draft);
+        if (profile.model().isBlank()) {
+            error = "Укажи название модели.";
+            return;
+        }
+        try {
+            profile.address();
+        } catch (IllegalArgumentException invalid) {
+            error = invalid.getMessage();
+            return;
+        }
+        button.active = false;
+        error = "Подключаемся к модели…";
+        BattleJudge.testConnection(profile, draft.key().strip()).thenAccept(result -> minecraft.execute(() -> {
+            error = result;
+            button.active = true;
+        }));
     }
 
     @Override public void onClose() {
@@ -166,7 +202,8 @@ public final class JudgeSettingsScreen extends Screen {
         boolean remote = minecraft.getConnection() != null && !minecraft.hasSingleplayerServer();
         String hint = remote ? "Для сетевого баттла судью настраивает сервер."
             : "Настройки применятся в следующем баттле.";
-        label(graphics, error.isEmpty() ? hint : error, left, top + 163, error.isEmpty() ? 0xffbfcbdd : 0xffff958f);
+        label(graphics, error.isEmpty() ? hint : error, left, top + 163,
+            error.startsWith("Модель ответила") ? 0xffa6ff82 : error.isEmpty() ? 0xffbfcbdd : 0xffff958f);
         super.render(graphics, mouseX, mouseY, delta);
     }
 

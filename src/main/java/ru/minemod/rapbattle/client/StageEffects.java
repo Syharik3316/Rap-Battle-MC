@@ -34,6 +34,13 @@ final class StageEffects {
         return lastDrum == 0 ? 0 : Math.max(0, 1 - (now - lastDrum) / 210_000_000f);
     }
 
+    void bossRound(Minecraft mc, String boss, int round) {
+        boolean dragon = boss.equals("dragon");
+        play(mc, dragon ? SoundEvents.NOTE_BLOCK_CHIME.value() : SoundEvents.NOTE_BLOCK_DIDGERIDOO.value(),
+            .72f + round * .09f, .8f);
+        play(mc, SoundEvents.NOTE_BLOCK_BASEDRUM.value(), .54f, .8f);
+    }
+
     void drum(Minecraft mc, long now) {
         if (now < nextDrum) return;
         double elapsed = seconds(now);

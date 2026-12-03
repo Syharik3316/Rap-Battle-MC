@@ -23,6 +23,7 @@ final class BattleScreen extends Screen {
     private final double nanosPerBeat;
     private long epoch;
     private int scheduled;
+    private int announced;
     private int vocalBar = -1;
     private int vocalWord = -1;
     private int checkedBars;
@@ -38,24 +39,42 @@ final class BattleScreen extends Screen {
     private boolean sent;
     private boolean leaving;
     private boolean dismissed;
+    private boolean archived;
+    private final BattleReplayVoice playback;
+    private final Screen replayParent;
+    private final double replayEnd;
+    private boolean replayDone;
 
     BattleScreen(BattleNetwork.State state) {
-        super(Component.literal("Моб на бите"));
-        this.state = state;
-        bpm = BattleTimeline.bpm(state.battleId(), state.tier());
-        nanosPerBeat = 60_000_000_000.0 / bpm;
-        total = BattleTimeline.totalBeats(state.tier());
-        music = new BattleRecord(state.battleId(), state.tier());
-        verses = state.mobVerses().stream().map(MobVerse::parse).toList();
+        this(state, null, null);
     }
 
-    boolean matches(UUID id) { return state.battleId().equals(id); }
+    BattleScreen(BattleNetwork.State state, BattleArchive.Replay replay, Screen parent) {
+        super(Component.literal("Моб на бите"));
+        this.state = state;
+        bpm = state.bpm();
+        nanosPerBeat = 60_000_000_000.0 / bpm;
+        total = BattleTimeline.totalBeats(state.prompts().size());
+        music = new BattleRecord(state.track(), bpm);
+        verses = state.mobVerses().stream().map(MobVerse::parse).toList();
+        playback = replay == null ? null : new BattleReplayVoice(replay.audio());
+        replayParent = parent;
+        replayEnd = replay == null ? 0 : replay.entry().beats();
+    }
 
-    private boolean ended() { return state.phase().equals("won") || state.phase().equals("lost"); }
+    boolean matches(UUID id) { return playback == null && state.battleId().equals(id); }
+
+    private boolean ended() { return playback != null ? replayDone : state.phase().equals("won") || state.phase().equals("lost"); }
 
     void update(BattleNetwork.State next) {
         if (!state.phase().equals(next.phase())) effects.begin(System.nanoTime());
         state = next;
+        if ((ended() || state.phase().equals("closed")) && !archived && mic.recording()) {
+            archived = true;
+            mic.endTake();
+            BattleArchive.save(state, mic.recordings(state.prompts().size()),
+                Math.max(.05, Math.min(total, beat(System.nanoTime()))));
+        }
         if (!state.phase().equals("live")) {
             music.stop();
             mic.close();
@@ -73,9 +92,9 @@ final class BattleScreen extends Screen {
         if (!started) effects.begin(System.nanoTime());
         previousPage = pageButton("←", "Предыдущая страница", -1);
         nextPage = pageButton("→", "Следующая страница", 1);
-        if (!started && state.phase().equals("live")) {
+        if (!started && (state.phase().equals("live") || playback != null)) {
             started = true;
-            mic.prepare();
+            if (playback == null) mic.prepare();
             music.start();
         }
     }
@@ -93,7 +112,7 @@ final class BattleScreen extends Screen {
     }
 
     private int round(int beat) {
-        return Math.min(state.tier(), 1 + Math.max(0, beat - BattleTimeline.COUNT_IN) / BattleTimeline.ROUND_BEATS);
+        return Math.min(state.prompts().size(), 1 + Math.max(0, beat - BattleTimeline.COUNT_IN) / BattleTimeline.ROUND_BEATS);
     }
 
     private int playerStart(int round) {
@@ -101,8 +120,7 @@ final class BattleScreen extends Screen {
     }
 
     private String stage(int beat) {
-        if (state.phase().equals("won")) return "WON";
-        if (state.phase().equals("lost")) return "LOST";
+        if (ended()) return state.phase().equals("won") ? "WON" : state.phase().equals("closed") ? "STOPPED" : "LOST";
         if (state.phase().equals("llm_wait")) return "LLM";
         if (state.phase().equals("judging") || sent) return "JUDGING";
         if (beat >= total) return "MIX";
@@ -112,6 +130,10 @@ final class BattleScreen extends Screen {
 
     @Override public void tick() {
         long now = System.nanoTime();
+        if (playback != null) {
+            tickReplay(now);
+            return;
+        }
         if (ended()) {
             effects.outcome(minecraft, now, state.phase().equals("won"), state.mobEntityId(), state.cold());
             return;
@@ -129,6 +151,7 @@ final class BattleScreen extends Screen {
         }
         int round = round(beat);
         int first = playerStart(round);
+        bossAccent(beat, round);
         if (scheduled != round) {
             mic.startTake(round, epoch + Math.round(first * nanosPerBeat),
                     epoch + Math.round((first + BattleTimeline.LIVE_BEATS) * nanosPerBeat), bpm);
@@ -140,6 +163,36 @@ final class BattleScreen extends Screen {
             vocalWord = -1;
         }
         if (beat >= first - BattleTimeline.MOB_BEATS && beat < first) voice(position, round, first);
+    }
+
+    private void tickReplay(long now) {
+        if (replayDone) return;
+        epoch = music.epoch(now);
+        if (epoch == 0) return;
+        double position = beat(now);
+        if (position >= replayEnd) {
+            music.stop();
+            playback.close();
+            replayDone = true;
+            effects.begin(now);
+            return;
+        }
+        int round = round((int) position);
+        int first = playerStart(round);
+        bossAccent((int) position, round);
+        if (position >= first) {
+            music.stopVoice();
+            playback.play(round - 1, (position - first) * 60 / bpm);
+        } else if (position >= first - BattleTimeline.MOB_BEATS) {
+            voice(position, round, first);
+        }
+    }
+
+    private void bossAccent(int beat, int round) {
+        if (!state.boss().isEmpty() && beat >= BattleTimeline.COUNT_IN && announced != round) {
+            announced = round;
+            effects.bossRound(minecraft, state.boss(), round);
+        }
     }
 
     private void updateCombo(long now, int currentRound) {
@@ -164,7 +217,10 @@ final class BattleScreen extends Screen {
         if (word < 0 || (vocalBar == bar && vocalWord == word)) return;
         vocalBar = bar;
         vocalWord = word;
-        if (minecraft.level != null) {
+        if (playback != null) {
+            var type = net.minecraft.resources.ResourceLocation.tryParse(state.mobType());
+            if (type != null) music.voice(type, line, word, word == lyrics.words().size() - 1);
+        } else if (minecraft.level != null) {
             music.voice(minecraft.level.getEntity(state.mobEntityId()), line, word, word == lyrics.words().size() - 1);
         }
     }
@@ -176,7 +232,7 @@ final class BattleScreen extends Screen {
             mic.endTake();
         }
         List<BattleNetwork.Take> takes = new ArrayList<>();
-        for (int i = 1; i <= state.tier(); i++) {
+        for (int i = 1; i <= state.prompts().size(); i++) {
             var take = mic.result(i).getNow(null);
             if (take == null) return;
             takes.add(new BattleNetwork.Take(take.transcript(), take.voice(), take.rhythm(), take.rhymeHits()));
@@ -187,8 +243,9 @@ final class BattleScreen extends Screen {
     }
 
     @Override public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
+        if (playback != null) renderBackground(g);
         long now = System.nanoTime();
-        double position = Math.min(total, beat(now));
+        double position = Math.min(playback == null ? total : replayEnd, beat(now));
         int beat = (int) position;
         int round = round(beat);
         int start = playerStart(round);
@@ -200,6 +257,7 @@ final class BattleScreen extends Screen {
             default -> 0;
         };
         String status = leaving ? "Выход со сцены…" : mic.status();
+        if (playback != null) status = "Запись · Esc — назад";
         if (ended() || sent) status = "";
         else if (status.equals("Микрофон включён") && !stage.equals("LIVE")) status = "Микрофон ждёт твоего хода";
         boolean live = stage.equals("LIVE");
@@ -237,7 +295,9 @@ final class BattleScreen extends Screen {
     }
 
     @Override public void onClose() {
-        if (ended()) {
+        if (playback != null) {
+            minecraft.setScreen(replayParent);
+        } else if (ended()) {
             minecraft.setScreen(null);
         } else if (!leaving) {
             leaving = true;
@@ -250,6 +310,10 @@ final class BattleScreen extends Screen {
     @Override public void removed() {
         mic.close();
         music.stop();
+        if (playback != null) {
+            playback.close();
+            return;
+        }
         if (!dismissed && (!leaving || ended()) && minecraft.getConnection() != null && minecraft.player != null) {
             BattleNetwork.leave(state.battleId());
         }

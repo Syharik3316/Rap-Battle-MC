@@ -10,6 +10,8 @@ import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.chat.Component;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.entity.Entity;
@@ -36,23 +38,29 @@ public final class BattleManager {
     private static final Map<UUID, Duel> PLAYERS = new HashMap<>();
     private static final Map<UUID, Duel> MOBS = new HashMap<>();
     private static final Map<UUID, Grace> GRACE = new HashMap<>();
-    private static final Map<UUID, Fright> FRIGHTENED = new HashMap<>();
+    private static final Map<ServerLevel, Duel> STAGES = new HashMap<>();
+    private static final Map<UUID, BattleNetwork.Preferences> PREFERENCES = new HashMap<>();
     private static final String FROZEN = "rapbattle_frozen";
     private static final long SECOND = 1_000_000_000L;
 
     private record Grace(UUID duelId, int until) {}
-    private record Fright(ServerPlayer player, Mob mob, int until) {}
 
     private static final class Duel {
         final UUID id = UUID.randomUUID();
         final ServerPlayer player;
         final Mob mob;
+        final ServerLevel level;
         final Vec3 start;
         final List<String> prompts;
         final List<String> verses;
         final List<List<String>> playerRhymes;
         final long songEnds;
         final int tier;
+        final int goal;
+        final BossBattle boss;
+        final BattleTimeline.Beat track;
+        final boolean freestyle;
+        final String mobType;
         int wins;
         String quote = "";
         String roast = "";
@@ -67,24 +75,35 @@ public final class BattleManager {
         Duel(ServerPlayer player, Mob mob, int tier, int wins) {
             this.player = player;
             this.mob = mob;
+            level = player.serverLevel();
             start = player.position();
             this.tier = tier;
-            this.wins = wins;
-            RhymeDeck.Plan plan = VerseBook.draw(player, mob, tier);
+            boss = BossBattle.of(mob);
+            goal = boss == null ? tier + 2 : 1;
+            this.wins = Math.min(goal, wins);
+            var options = RapSettings.battleOptions();
+            var preference = PREFERENCES.get(player.getUUID());
+            freestyle = preference == null ? options.freestyle() : preference.freestyle();
+            String preferred = preference == null ? options.track(tier) : preference.track(tier);
+            track = boss == null ? BattleTimeline.select(id, tier, preferred) : boss.track;
+            mobType = BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).toString();
+            RhymeDeck.Plan plan = boss == null ? VerseBook.draw(player, mob, tier)
+                : RhymeDeck.scripted(boss.bars, new java.util.Random(mob.getRandom().nextLong()));
             List<VerseBook.Bar> bars = plan.bars();
-            playerRhymes = plan.playerRhymes();
+            playerRhymes = freestyle ? bars.stream().map(bar -> List.of("", "", "", "")).toList() : plan.playerRhymes();
             prompts = bars.stream().map(VerseBook.Bar::word).toList();
             verses = bars.stream().map(VerseBook.Bar::text).toList();
             mobName = limit(mob.getName().getString(), 128);
             // Audio runs on a monotonic wall clock even if the server drops below 20 TPS.
-            songEnds = System.nanoTime() + Math.round(BattleTimeline.totalBeats(tier) * BattleTimeline.beatMillis(id, tier) * 1_000_000);
+            songEnds = System.nanoTime() + Math.round(BattleTimeline.totalBeats(bars.size()) * 60_000_000_000.0 / track.bpm());
             deadline = songEnds + 30 * SECOND;
         }
 
         void send(String phase, String reason, String judgeName) {
             BattleNetwork.send(player, new BattleNetwork.State(id, phase, mob.getId(), mobName,
                 tier, wins, prompts, verses, playerRhymes, limit(reason, 1024), limit(judgeName, 128), quote, roast,
-                phase.equals("won") || phase.equals("lost") ? cold : -1, llm));
+                phase.equals("won") || phase.equals("lost") ? cold : -1, llm,
+                goal, track.id(), track.bpm(), freestyle, boss == null ? "" : boss.id, mobType));
         }
     }
 
@@ -102,11 +121,18 @@ public final class BattleManager {
             return PLAYERS.containsKey(player.getUUID());
         }
         Mob mob = asMob(entity);
-        return mob != null && (MOBS.containsKey(mob.getUUID()) || FRIGHTENED.containsKey(mob.getUUID()));
+        return mob != null && MOBS.containsKey(mob.getUUID());
+    }
+
+    public static boolean frozen(ServerLevel level) { return STAGES.containsKey(level); }
+
+    static void preferences(ServerPlayer player, BattleNetwork.Preferences options) {
+        if (player != null) PREFERENCES.put(player.getUUID(), options);
     }
 
     private static boolean encounter(Entity attacker, Entity target) {
         if (target.level().isClientSide) return false;
+        if (target.level() instanceof ServerLevel level && frozen(level)) return true;
         if (protectedEntity(target) || protectedEntity(attacker)) return true;
         ServerPlayer player;
         Mob mob;
@@ -124,15 +150,19 @@ public final class BattleManager {
         if (mob == null || !mob.isAlive() || !player.isAlive() || player.isSpectator() || player instanceof FakePlayer) return grace;
         int tier = BattleMastery.tier(mob);
         int wins = BattleMastery.wins(player, mob);
-        if (wins >= tier + 2) {
-            scare(player, mob);
-            defeat(player, mob);
-            return true;
+        if (wins >= (BossBattle.of(mob) == null ? tier + 2 : 1)) {
+            if (attacker == player) {
+                scare(player, mob);
+                defeat(player, mob);
+                return true;
+            }
+            return grace;
         }
         if (grace) return true;
         Duel duel = new Duel(player, mob, tier, wins);
         PLAYERS.put(player.getUUID(), duel);
         MOBS.put(mob.getUUID(), duel);
+        STAGES.put(duel.level, duel);
         mob.lookAt(EntityAnchorArgument.Anchor.EYES, player.getEyePosition());
         mob.setYBodyRot(mob.getYRot());
         mob.setYHeadRot(mob.getYRot());
@@ -146,6 +176,8 @@ public final class BattleManager {
         }
         mob.getNavigation().stop();
         mob.setDeltaMovement(Vec3.ZERO);
+        BattleNetwork.thought(mob, MobThoughts.text(mob, "battle"));
+        BattleNetwork.freeze(duel.level, true);
         duel.send("live", "", "");
         return true;
     }
@@ -165,7 +197,10 @@ public final class BattleManager {
     public static void onArrow(ProjectileImpactEvent event) {
         // Start on impact even when an arrow hits a dragon part or an arrow-immune mob.
         // Let the projectile complete its normal hit/return lifecycle (e.g. a Loyalty trident).
-        if (event.getProjectile() instanceof AbstractArrow && event.getRayTraceResult() instanceof EntityHitResult hit) {
+        if (event.getRayTraceResult() instanceof EntityHitResult hit
+                && (event.getProjectile() instanceof AbstractArrow
+                    || event.getProjectile().getOwner() instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon
+                    || event.getProjectile().getOwner() instanceof net.minecraft.world.entity.boss.wither.WitherBoss)) {
             encounter(event.getProjectile().getOwner(), hit.getEntity());
         }
     }
@@ -182,7 +217,7 @@ public final class BattleManager {
     static void submit(ServerPlayer sender, UUID id, List<BattleNetwork.Take> takes) {
         if (sender == null) return;
         Duel duel = PLAYERS.get(sender.getUUID());
-        if (duel == null || !duel.id.equals(id) || duel.judging || takes.size() != duel.tier) return;
+        if (duel == null || !duel.id.equals(id) || duel.judging || takes.size() != duel.prompts.size()) return;
         long now = System.nanoTime();
         if (now < duel.songEnds - SECOND / 4 || now >= duel.deadline) return;
         for (BattleNetwork.Take take : takes) {
@@ -265,44 +300,7 @@ public final class BattleManager {
     private static void scare(ServerPlayer player, Mob mob) {
         player.serverLevel().sendParticles(ParticleTypes.CLOUD, mob.getX(), mob.getY(0.65), mob.getZ(),
             12, mob.getBbWidth() / 2, 0.3, mob.getBbWidth() / 2, 0.04);
-        player.displayClientMessage(Component.literal(mob.getName().getString() + " узнаёт тебя и дрожит от страха!"), true);
-    }
-
-    private static void tickFear(MinecraftServer server, int now) {
-        if (now % 10 == 0) {
-            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                if (!player.isAlive() || player.isSpectator() || player.hasDisconnected()
-                        || PLAYERS.containsKey(player.getUUID()) || !BattleMastery.hasWins(player)) continue;
-                for (Mob mob : player.serverLevel().getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(5))) {
-                    if (!mob.isAlive() || mob.distanceToSqr(player) > 25 || protectedEntity(mob)
-                            || BattleMastery.wins(player, mob) < BattleMastery.tier(mob) + 2
-                            || !mob.hasLineOfSight(player)) continue;
-                    FRIGHTENED.put(mob.getUUID(), new Fright(player, mob, now + 16));
-                    mob.getNavigation().stop();
-                    mob.setTarget(null);
-                    scare(player, mob);
-                }
-            }
-        }
-        var iterator = FRIGHTENED.values().iterator();
-        while (iterator.hasNext()) {
-            Fright fright = iterator.next();
-            Mob mob = fright.mob;
-            ServerPlayer player = fright.player;
-            if (!mob.isAlive() || !player.isAlive() || player.isSpectator() || player.hasDisconnected()
-                    || player.level() != mob.level() || mob.distanceToSqr(player) > 100 || PLAYERS.containsKey(player.getUUID())) {
-                iterator.remove();
-            } else if (now >= fright.until) {
-                iterator.remove();
-                defeat(player, mob);
-            } else if ((fright.until - now) % 4 == 0) {
-                // Short backward steps, including on mobs whose normal AI would turn to attack.
-                double dx = mob.getX() - player.getX(), dz = mob.getZ() - player.getZ();
-                double length = Math.max(0.01, Math.hypot(dx, dz));
-                mob.setDeltaMovement(dx / length * 0.16, 0.08, dz / length * 0.16);
-                mob.hasImpulse = true;
-            }
-        }
+        BattleNetwork.thought(mob, MobThoughts.text(mob, "mastered"));
     }
 
     private static void unfreeze(Mob mob) {
@@ -314,6 +312,7 @@ public final class BattleManager {
     private static void release(Duel duel) {
         PLAYERS.remove(duel.player.getUUID());
         MOBS.remove(duel.mob.getUUID());
+        if (STAGES.remove(duel.level, duel)) BattleNetwork.freeze(duel.level, false);
         unfreeze(duel.mob);
     }
 
@@ -328,7 +327,7 @@ public final class BattleManager {
         if (event.phase != TickEvent.Phase.END) return;
         int now = event.getServer().getTickCount();
         BattleWorldEffects.tick(now);
-        tickFear(event.getServer(), now);
+        MobThoughts.tick(event.getServer(), now);
         GRACE.values().removeIf(grace -> grace.until <= now);
         if (PLAYERS.isEmpty()) return;
         for (Duel duel : List.copyOf(PLAYERS.values())) {
@@ -359,11 +358,9 @@ public final class BattleManager {
     public static void onRemove(EntityLeaveLevelEvent event) {
         if (event.getLevel().isClientSide) return;
         UUID id = event.getEntity().getUUID();
-        FRIGHTENED.remove(id);
         Duel duel = MOBS.get(id);
         if (duel != null) cancel(duel, "Соперник покинул сцену.");
         if (event.getEntity() instanceof ServerPlayer player) {
-            FRIGHTENED.values().removeIf(f -> f.player == player);
             duel = PLAYERS.get(id);
             if (duel != null) {
                 if (player.hasDisconnected()) release(duel);
@@ -374,9 +371,19 @@ public final class BattleManager {
     }
 
     @SubscribeEvent
+    public static void onJoin(PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) BattleNetwork.freeze(player, frozen(player.serverLevel()));
+    }
+
+    @SubscribeEvent
+    public static void onDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) BattleNetwork.freeze(player, frozen(player.serverLevel()));
+    }
+
+    @SubscribeEvent
     public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
-            FRIGHTENED.values().removeIf(f -> f.player == player);
+            PREFERENCES.remove(player.getUUID());
             Duel duel = PLAYERS.get(player.getUUID());
             if (duel != null) release(duel);
             GRACE.remove(player.getUUID());
@@ -387,7 +394,8 @@ public final class BattleManager {
     public static void onStop(ServerStoppingEvent event) {
         List.copyOf(PLAYERS.values()).forEach(BattleManager::release);
         GRACE.clear();
-        FRIGHTENED.clear();
+        STAGES.clear();
+        PREFERENCES.clear();
         BattleWorldEffects.clear();
     }
 }

@@ -78,13 +78,15 @@ final class LiveStage {
         String artist = alias == null ? s.mobName() : alias;
         boolean live = stage.equals("LIVE");
         boolean mob = stage.equals("MOB");
-        boolean ended = stage.equals("WON") || stage.equals("LOST");
+        boolean stopped = stage.equals("STOPPED");
+        boolean ended = stage.equals("WON") || stage.equals("LOST") || stopped;
         boolean won = stage.equals("WON");
         boolean intro = stage.equals("INTRO");
         boolean llm = stage.equals("LLM");
         int accent = mob ? ORANGE : ended ? (won ? GOLD : PINK) : llm ? ICE : GREEN;
         int tick = (int) Math.floor(Math.max(0, beat));
-        int round = Mth.clamp((tick - BattleTimeline.COUNT_IN) / BattleTimeline.ROUND_BEATS, 0, s.tier() - 1);
+        int rounds = s.prompts().size();
+        int round = Mth.clamp((tick - BattleTimeline.COUNT_IN) / BattleTimeline.ROUND_BEATS, 0, rounds - 1);
         int difficulty = s.tier();
         String prompt = s.prompts().get(round);
         int line = Mth.clamp((BattleTimeline.LIVE_BEATS - Math.max(1, remainingBeats)) / 4, 0, 3);
@@ -102,23 +104,43 @@ final class LiveStage {
         g.pose().scale(scale, scale, 1);
         int headCenter = width / 2;
         String difficultyName = difficulty == 1 ? "Лёгкий" : difficulty == 2 ? "Средний" : "Сложный";
-        String info = difficultyName + " · " + (round + 1) + "/" + difficulty + "    " + species
-                + " · " + s.wins() + "/" + (difficulty + 2) + " побед";
+        String info = (s.boss().isEmpty() ? difficultyName : s.boss().equals("dragon") ? "ФИНАЛ КРАЯ" : "ТРИ ГОЛОВЫ")
+                + " · " + (round + 1) + "/" + rounds + "    " + species + " · " + s.wins() + "/" + s.goal() + " побед";
+        if (!s.boss().isEmpty() && !ended) {
+            int shade = s.boss().equals("dragon") ? 0xffc98aff : 0xff81e4b7;
+            int rail = Math.min(150, width / 3);
+            int accentStart = BattleTimeline.COUNT_IN + round * BattleTimeline.ROUND_BEATS;
+            double opening = beat - accentStart;
+            if (opening >= 0 && opening < 2) {
+                int alpha = Math.min(190, (int) (200 * (1 - opening / 2)));
+                for (int i = 0; i < 12; i++) {
+                    int sx = i % 2 == 0 ? 8 + i * 6 : width - 8 - i * 6;
+                    int sy = headY + (int) (i * 13 + opening * (17 + i % 5)) % (height / 2);
+                    spark(g, sx, sy, 2 + i % 3, (shade & 0xffffff) | alpha << 24);
+                }
+                pill(g, f, prompt.toUpperCase(Locale.ROOT), headCenter, headY - 30, width - 26, shade);
+            }
+            for (int step = 0; step < rounds; step++) {
+                int left = headCenter - rail / 2 + rail * step / rounds;
+                g.fill(left, headY - 19, headCenter - rail / 2 + rail * (step + 1) / rounds - 2, headY - 17,
+                    step <= round ? shade : 0xa3332f43);
+            }
+        }
         if (ended) outcomeParticles(g, width, height, stageSeconds, won, s.cold());
         pill(g, f, info, headCenter, headY - 14, width - 16, MUTED);
 
         if (ended) {
             float reveal = (float) Math.max(0, 1 - stageSeconds * 2.6);
-            centerTitle(g, f, won ? "ТВОЯ ПОБЕДА!" : "ПОБЕДА · " + artist.toUpperCase(Locale.ROOT),
+            centerTitle(g, f, stopped ? "БАТТЛ ПРЕРВАН" : won ? "ТВОЯ ПОБЕДА!" : "ПОБЕДА · " + artist.toUpperCase(Locale.ROOT),
                     headCenter, headY + 2, width - 14, 2.12f + reveal * .24f, accent);
-            pill(g, f, "Судья · " + s.judgeName(), headCenter, headY + 29, width - 22, CREAM);
+            if (!s.judgeName().isBlank()) pill(g, f, "Судья · " + s.judgeName(), headCenter, headY + 29, width - 22, CREAM);
             if (s.cold() >= 0) {
                 boolean icy = BattleTimeline.degrees(s.cold()) <= -15;
                 pill(g, f, (icy ? "Морозная аура " : "Подача ") + temperature(s.cold()), headCenter,
                         headY + 45, width - 22, icy ? ICE : ORANGE);
                 drawThermometer(g, f, width - 29, headY + 41, 32, s.cold(), true, reveal);
             }
-            if (s.wins() >= difficulty + 2 && hudBottom - 94 > headY + 75) {
+            if (s.wins() >= s.goal() && hudBottom - 94 > headY + 75) {
                 pill(g, f, "Мастерство получено · " + species, headCenter, headY + 61, width - 22, GOLD);
             }
             int boxW = Math.min(410, width - 20);
@@ -149,7 +171,7 @@ final class LiveStage {
             pill(g, f, "На зелёном — читай в микрофон", headCenter, headY + 54, width - 32, CREAM);
         } else if (live || mob) {
             Component cue = mob ? spotlight(verses.get(round).lines().get(line), tick % 4 + phase)
-                : Component.literal("Тема · " + prompt);
+                : Component.literal(s.freestyle() ? "СВОБОДНЫЙ ФРИСТАЙЛ" : "Тема · " + prompt);
             List<FormattedCharSequence> subtitle = f.split(cue, Math.min(usableW, 355));
             int y = headY + 25;
             for (int i = 0; i < Math.min(2, subtitle.size()); i++) {
@@ -453,7 +475,7 @@ final class LiveStage {
     private void drawVerdict(GuiGraphics g, Font f, BattleNetwork.State s, int x, int y, int width) {
         if (verdictWidth != width || verdictPages.isEmpty()) {
             var pages = new ArrayList<VerdictPage>();
-            addPages(pages, f, "РАЗБОР БАТТЛА · " + s.judgeName(), s.reason(), width, GOLD);
+            addPages(pages, f, s.judgeName().isBlank() ? "БАТТЛ" : "РАЗБОР БАТТЛА · " + s.judgeName(), s.reason(), width, GOLD);
             var quote = f.split(Component.literal("«" + s.quote() + "»"), width);
             var roast = f.split(Component.literal(s.roast()), width);
             if (!s.quote().isBlank() && !s.roast().isBlank() && quote.size() + roast.size() <= 4) {

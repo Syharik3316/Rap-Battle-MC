@@ -31,6 +31,7 @@ import javax.sound.sampled.TargetDataLine;
 import ru.minemod.rapbattle.RapSettings;
 
 public final class VoiceInput implements AutoCloseable {
+    private final boolean recording = RapSettings.battleOptions().recording();
     private static final AudioFormat FORMAT = new AudioFormat(VoiceMeter.RATE, 16, 1, true, false);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     public record TakeResult(String transcript, int voice, int rhythm, int rhymeHits) {}
@@ -53,12 +54,14 @@ public final class VoiceInput implements AutoCloseable {
     private volatile boolean closed;
     private volatile String micStatus = "Микрофон готовится";
 
-    private static final class Take {
+    private final class Take {
         final long start;
         final long end;
         final VoiceMeter meter;
         final CompletableFuture<TakeResult> result = new CompletableFuture<>();
         ByteArrayOutputStream pcm;
+        byte[] recorded;
+        final boolean transcribe;
         boolean sealed;
         final boolean local;
         final long barNanos;
@@ -69,8 +72,9 @@ public final class VoiceInput implements AutoCloseable {
             this.start = start;
             this.end = end;
             meter = new VoiceMeter(start, end, bpm);
-            if (transcriptionConfigured()) pcm = new ByteArrayOutputStream();
-            local = pcm != null && RapSettings.get("voice.mode", "off").equals("local");
+            transcribe = transcriptionConfigured();
+            if (transcribe || recording) pcm = new ByteArrayOutputStream();
+            local = transcribe && RapSettings.get("voice.mode", "off").equals("local");
             barNanos = 240_000_000_000L / Math.max(1, bpm);
             nextPreview = start + Math.max(TimeUnit.SECONDS.toNanos(2), barNanos);
         }
@@ -168,7 +172,8 @@ public final class VoiceInput implements AutoCloseable {
             previewJob = null;
         }
         TakeResult fallback = t.acoustic(t.end);
-        if (closed || t.pcm == null || !t.meter.canTranscribe()) {
+        if (recording && t.pcm != null) t.recorded = t.pcm.toByteArray();
+        if (closed || !t.transcribe || t.pcm == null || !t.meter.canTranscribe()) {
             t.pcm = null;
             t.result.complete(fallback);
             return;
@@ -190,6 +195,17 @@ public final class VoiceInput implements AutoCloseable {
         CompletableFuture.delayedExecutor(15, TimeUnit.SECONDS).execute(() -> {
             if (t.result.complete(fallback)) job.cancel(true);
         });
+    }
+
+    boolean recording() { return recording; }
+
+    synchronized java.util.List<byte[]> recordings(int rounds) {
+        var result = new java.util.ArrayList<byte[]>(rounds);
+        for (int round = 1; round <= rounds; round++) {
+            Take take = takes.get(round);
+            result.add(take != null && take.recorded != null ? take.recorded : new byte[0]);
+        }
+        return result;
     }
 
     // Called with this object's lock. Preview the accumulated audio rather than guessing line boundaries.
@@ -215,7 +231,7 @@ public final class VoiceInput implements AutoCloseable {
         return verse.substring(0, Math.min(384, verse.length()));
     }
 
-    private static byte[] wave(byte[] pcm) throws IOException {
+    static byte[] wave(byte[] pcm) throws IOException {
         try (AudioInputStream audio = new AudioInputStream(new ByteArrayInputStream(pcm), FORMAT, pcm.length / 2);
              ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
             AudioSystem.write(audio, AudioFileFormat.Type.WAVE, bytes);
@@ -315,6 +331,7 @@ public final class VoiceInput implements AutoCloseable {
             closed = true;
             if (capture != null) capture.interrupt();
             for (Take t : takes.values()) {
+                if (recording && t.pcm != null && t.recorded == null) t.recorded = t.pcm.toByteArray();
                 t.pcm = null;
                 t.sealed = true;
                 t.result.complete(t.acoustic(t.end));
