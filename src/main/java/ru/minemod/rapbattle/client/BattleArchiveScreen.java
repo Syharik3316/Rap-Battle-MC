@@ -63,6 +63,11 @@ final class BattleArchiveScreen extends Screen {
     }
 
     private void play(BattleArchive.Entry entry) {
+        var local = minecraft.getSingleplayerServer();
+        if (minecraft.level != null && (local == null || local.isPublished())) {
+            status = "Для повтора открой архив из главного меню.";
+            return;
+        }
         status = "Загружаем запись…";
         CompletableFuture.supplyAsync(() -> {
             try { return BattleArchive.open(entry); }

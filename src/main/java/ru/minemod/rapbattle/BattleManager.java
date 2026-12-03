@@ -40,6 +40,7 @@ public final class BattleManager {
     private static final Map<UUID, Grace> GRACE = new HashMap<>();
     private static final Map<ServerLevel, Duel> STAGES = new HashMap<>();
     private static final Map<UUID, BattleNetwork.Preferences> PREFERENCES = new HashMap<>();
+    private static volatile MinecraftServer reviewServer;
     private static final String FROZEN = "rapbattle_frozen";
     private static final long SECOND = 1_000_000_000L;
 
@@ -124,7 +125,16 @@ public final class BattleManager {
         return mob != null && MOBS.containsKey(mob.getUUID());
     }
 
-    public static boolean frozen(ServerLevel level) { return STAGES.containsKey(level); }
+    public static boolean frozen(ServerLevel level) { return reviewing(level.getServer()) || STAGES.containsKey(level); }
+
+    public static boolean reviewing(MinecraftServer server) {
+        return server != null && server == reviewServer;
+    }
+
+    public static void review(MinecraftServer server, boolean active) {
+        if (active) reviewServer = server;
+        else if (reviewServer == server) reviewServer = null;
+    }
 
     static void preferences(ServerPlayer player, BattleNetwork.Preferences options) {
         if (player != null) PREFERENCES.put(player.getUUID(), options);
@@ -392,6 +402,7 @@ public final class BattleManager {
 
     @SubscribeEvent
     public static void onStop(ServerStoppingEvent event) {
+        review(event.getServer(), false);
         List.copyOf(PLAYERS.values()).forEach(BattleManager::release);
         GRACE.clear();
         STAGES.clear();

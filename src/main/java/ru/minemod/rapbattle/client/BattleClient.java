@@ -42,7 +42,10 @@ public final class BattleClient {
 
     public static void thought(BattleNetwork.Thought thought) { ThoughtBubbles.show(thought); }
     public static void freeze(ResourceLocation dimension, boolean frozen) { frozenDimension = frozen ? dimension : null; }
-    public static boolean frozen(ClientLevel level) { return level.dimension().location().equals(frozenDimension); }
+    public static boolean frozen(ClientLevel level) {
+        return level.dimension().location().equals(frozenDimension)
+            || ru.minemod.rapbattle.BattleManager.reviewing(Minecraft.getInstance().getSingleplayerServer());
+    }
 
     @SubscribeEvent
     public static void onLogin(ClientPlayerNetworkEvent.LoggingIn event) {

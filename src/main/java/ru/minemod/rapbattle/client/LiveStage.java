@@ -50,7 +50,7 @@ final class LiveStage {
     void render(GuiGraphics g, Minecraft mc, int w, int h, BattleNetwork.State s,
                 String stage, double beat, int remainingBeats, int bpm, int cold,
                 float[] levels, String track, String status, List<MobVerse> verses,
-                double stageSeconds, float drum, Combo combo) {
+                double stageSeconds, float drum, Combo combo, boolean replay) {
         float scale = Math.max(.05f, Math.min(1.45f, Math.min((w - 4f) / 320f, (h - 3f) / 252f)));
         int width = Math.min(540, (int) (w / scale));
         int height = (int) (h / scale);
@@ -63,10 +63,14 @@ final class LiveStage {
             pageIndex = 0;
             verdictPages = List.of();
         }
-        if (alias == null && mc.level != null && mc.level.getEntity(s.mobEntityId()) instanceof LivingEntity entity) {
-            species = entity.getType().getDescription().getString();
-            String id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getPath();
-            alias = artist(id, entity.getDisplayName().getString());
+        if (alias == null) {
+            var type = net.minecraft.resources.ResourceLocation.tryParse(s.mobType());
+            String id = type == null ? "" : type.getPath();
+            if (!replay && mc.level != null && mc.level.getEntity(s.mobEntityId()) instanceof LivingEntity entity) {
+                species = entity.getType().getDescription().getString();
+                id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getPath();
+            }
+            alias = artist(id, s.mobName());
             translation = switch (id) {
                 case "sheep" -> "ПЕРЕВОД С ОВЕЧЬЕГО";
                 case "cow", "mooshroom" -> "ПЕРЕВОД С КОРОВЬЕГО";
@@ -148,7 +152,7 @@ final class LiveStage {
             g.fill(x, hudBottom - 94, x + boxW, hudBottom - 18, 0xd3201922);
             g.fill(x, hudBottom - 94, x + boxW, hudBottom - 92, accent);
             drawVerdict(g, f, s, x + 7, hudBottom - 87, boxW - 14);
-            pill(g, f, "Enter · вернуться в мир", headCenter, hudBottom - 12, width, CREAM);
+            pill(g, f, replay ? "Enter · в архив" : "Enter · вернуться в мир", headCenter, hudBottom - 12, width, CREAM);
             navigationY = Math.round((hudBottom - 14) * scale);
             g.pose().popPose();
             return;
@@ -168,7 +172,7 @@ final class LiveStage {
         int gridW = width - 62;
         if (intro) {
             centerTitle(g, f, Integer.toString(Math.max(1, remainingBeats)), headCenter, headY + 23, 60, 3.2f, GOLD);
-            pill(g, f, "На зелёном — читай в микрофон", headCenter, headY + 54, width - 32, CREAM);
+            pill(g, f, replay ? "ПОВТОР БАТТЛА" : "На зелёном — читай в микрофон", headCenter, headY + 54, width - 32, CREAM);
         } else if (live || mob) {
             Component cue = mob ? spotlight(verses.get(round).lines().get(line), tick % 4 + phase)
                 : Component.literal(s.freestyle() ? "СВОБОДНЫЙ ФРИСТАЙЛ" : "Тема · " + prompt);
@@ -216,7 +220,7 @@ final class LiveStage {
         }
         String feedback = status == null || status.isBlank() ? bpm + " BPM" : status;
         badge(g, f, fit(f, feedback, width - 110), 9, footerY, live ? GREEN : MUTED);
-        String esc = "Esc · сдаться";
+        String esc = replay ? "Esc · в архив" : "Esc · сдаться";
         badge(g, f, esc, width - 8 - f.width(esc) - 7, footerY, MUTED);
         g.pose().popPose();
     }

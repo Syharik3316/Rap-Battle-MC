@@ -43,6 +43,7 @@ final class BattleScreen extends Screen {
     private final BattleReplayVoice playback;
     private final Screen replayParent;
     private final double replayEnd;
+    private net.minecraft.server.MinecraftServer reviewServer;
     private boolean replayDone;
 
     BattleScreen(BattleNetwork.State state) {
@@ -94,7 +95,12 @@ final class BattleScreen extends Screen {
         nextPage = pageButton("→", "Следующая страница", 1);
         if (!started && (state.phase().equals("live") || playback != null)) {
             started = true;
-            if (playback == null) mic.prepare();
+            if (playback == null) {
+                mic.prepare();
+            } else {
+                reviewServer = minecraft.getSingleplayerServer();
+                if (reviewServer != null) ru.minemod.rapbattle.BattleManager.review(reviewServer, true);
+            }
             music.start();
         }
     }
@@ -257,7 +263,7 @@ final class BattleScreen extends Screen {
             default -> 0;
         };
         String status = leaving ? "Выход со сцены…" : mic.status();
-        if (playback != null) status = "Запись · Esc — назад";
+        if (playback != null) status = "Повтор баттла";
         if (ended() || sent) status = "";
         else if (status.equals("Микрофон включён") && !stage.equals("LIVE")) status = "Микрофон ждёт твоего хода";
         boolean live = stage.equals("LIVE");
@@ -269,7 +275,7 @@ final class BattleScreen extends Screen {
         var combo = live ? new LiveStage.Combo(streak, lastRhyme, pulse) : LiveStage.Combo.NONE;
         hud.render(g, minecraft, width, height, state, stage, position, remaining, bpm,
             Math.round(visibleCold), live ? mic.levels() : null, music.credit(), status, verses,
-            effects.seconds(now), effects.drumPulse(now), combo);
+            effects.seconds(now), effects.drumPulse(now), combo, playback != null);
         previousPage.visible = nextPage.visible = ended() && hud.canPage();
         if (previousPage.visible) {
             int offset = Math.min(148, width / 3);
@@ -312,6 +318,7 @@ final class BattleScreen extends Screen {
         music.stop();
         if (playback != null) {
             playback.close();
+            if (reviewServer != null) ru.minemod.rapbattle.BattleManager.review(reviewServer, false);
             return;
         }
         if (!dismissed && (!leaving || ended()) && minecraft.getConnection() != null && minecraft.player != null) {
