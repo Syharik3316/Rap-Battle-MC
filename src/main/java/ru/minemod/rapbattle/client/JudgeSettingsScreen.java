@@ -241,7 +241,7 @@ public final class JudgeSettingsScreen extends Screen {
         renderBackground(graphics);
         graphics.drawCenteredString(font, title, width / 2, top + 3, 0xffffe39a);
         String details = mode == Mode.RULES ? "Ритм и рифмы · без запросов к LLM"
-            : "Лимит на 1 раунд · " + mode.timeout(1) + " с";
+            : "Лимит на 1 раунд · " + profile(readDraft()).verdictTimeout(1) + " с";
         label(graphics, details, service.getX(), top + 49, 0xff9fddf6);
         label(graphics, "URL обработчика", left, top + 67, 0xffe6edf7);
         label(graphics, "Имя модели", left, top + 101, 0xffe6edf7);

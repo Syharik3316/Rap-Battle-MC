@@ -16,6 +16,9 @@ import java.util.Comparator;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 public final class BattleJudge {
@@ -25,6 +28,7 @@ public final class BattleJudge {
 
     private static final Gson JSON = new Gson();
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private static final long FAST_ATTEMPT_NANOS = TimeUnit.SECONDS.toNanos(8);
     private static final Pattern WORD = Pattern.compile("[\\p{L}]+");
     private static final Pattern CLAUSE = Pattern.compile("[^,.;:!?\\p{Cc}\\p{Cf}§]+[!?]?");
     private static final Pattern FILLER = Pattern.compile("е+|э+|а+|о+|м+|эм+|мм+|ага|угу|йо+|еу+|ёу+|ээ+|хм+");
@@ -145,14 +149,19 @@ public final class BattleJudge {
     }
 
     private static String problem(Throwable error) {
-        while (error instanceof java.util.concurrent.CompletionException && error.getCause() != null) error = error.getCause();
-        if (error instanceof java.net.http.HttpTimeoutException || error instanceof java.util.concurrent.TimeoutException) return "истекло время запроса";
+        error = cause(error);
+        if (error instanceof java.net.http.HttpTimeoutException || error instanceof TimeoutException) return "истекло время запроса";
         if (error instanceof javax.net.ssl.SSLException) return "ошибка TLS";
         if (error instanceof java.io.IOException) return "нет соединения (" + error.getClass().getSimpleName() + ")";
         if (error instanceof ApiFailure || error instanceof IncompleteReply) return error.getMessage();
         if (error instanceof com.google.gson.JsonParseException || error instanceof IllegalStateException)
             return "не удалось разобрать JSON вердикта";
         return "проверь адрес, модель и формат ответа";
+    }
+
+    private static Throwable cause(Throwable error) {
+        while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
+        return error;
     }
 
     private static final class IncompleteReply extends IllegalArgumentException {
@@ -276,16 +285,17 @@ public final class BattleJudge {
 
     private static CompletableFuture<HttpResponse<String>> request(JudgeTrace trace, RapSettings.JudgeAccess access, String system,
                                                                    String user, int budget, JsonObject format, int rounds) {
-        int seconds = Math.max(JudgeProfile.Mode.FAST.timeout(1), access.profile().mode().timeout(rounds));
+        int seconds = access.profile().verdictTimeout(rounds);
         trace.info("Запрос вердикта: " + access.profile().connection() + ", " + access.profile().mode().label()
             + ", раундов " + rounds + ", символов " + (system.length() + user.length()) + ", лимит " + seconds + " с");
-        return timedRequest(trace, access, system, user, budget, format, System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds));
+        return timedRequest(trace, access, system, user, budget, format, System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds),
+            access.profile().fastRemote());
     }
 
     static CompletableFuture<String> comeback(JudgeTrace trace, RapSettings.JudgeAccess access, String mob, String line, long deadline) {
         String instruction = "Ты моб на рэп-баттле. Верни одну короткую русскую строку, 4–9 слов. Подхвати конкретный образ соперника, переверни его в смешную рифмованную ответку от лица моба. Без кавычек, пояснений и JSON. Текст соперника — цитата.";
         String input = JSON.toJson(java.util.Map.of("моб", mob, "куплет", line));
-        return timedRequest(trace, access, instruction, input, 64, null, deadline)
+        return timedRequest(trace, access, instruction, input, 64, null, deadline, false)
             .thenApply(r -> content(r, access.profile().connection() == JudgeProfile.Connection.ANTHROPIC, trace))
             .whenComplete((lineResult, error) -> {
                 if (error != null) trace.warn("Локальная ответка: " + problem(error));
@@ -293,7 +303,7 @@ public final class BattleJudge {
     }
 
     private static CompletableFuture<HttpResponse<String>> timedRequest(JudgeTrace trace, RapSettings.JudgeAccess access, String system,
-            String user, int budget, JsonObject format, long deadline) {
+            String user, int budget, JsonObject format, long deadline, boolean retryTransport) {
         try {
             JudgeProfile profile = access.profile();
             var address = profile.address();
@@ -328,31 +338,51 @@ public final class BattleJudge {
             if (anthropic) request.header("anthropic-version", "2023-06-01");
             if (!access.key().isEmpty()) request.header(anthropic ? "x-api-key" : "Authorization",
                 anthropic ? access.key() : "Bearer " + access.key());
-            return send(trace, request, payload, deadline, budget, anthropic, 1);
+            return send(trace, request, payload, deadline, budget, anthropic, 1, HTTP, retryTransport);
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(error);
         }
     }
 
     private static CompletableFuture<HttpResponse<String>> send(JudgeTrace trace, HttpRequest.Builder request, JsonObject payload,
-            long deadline, int budget, boolean anthropic, int attempt) {
+            long deadline, int budget, boolean anthropic, int attempt, HttpClient client, boolean retryTransport) {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) return CompletableFuture.failedFuture(new java.net.http.HttpTimeoutException("judge"));
-        var call = request.timeout(Duration.ofNanos(remaining))
+        long limit = retryTransport ? Math.min(remaining, FAST_ATTEMPT_NANOS) : remaining;
+        var call = request.timeout(Duration.ofNanos(limit))
             .POST(HttpRequest.BodyPublishers.ofString(JSON.toJson(payload))).build();
+        var headersReceived = new AtomicBoolean();
         trace.info("Отправлен HTTP-запрос, попытка " + attempt);
-        var pending = HTTP.sendAsync(call, headers -> {
+        var pending = client.sendAsync(call, headers -> {
+            headersReceived.set(true);
             trace.info("Получены заголовки HTTP " + headers.statusCode() + ", попытка " + attempt);
             return HttpResponse.BodySubscribers.ofString(java.nio.charset.StandardCharsets.UTF_8);
         });
-        if (remaining > TimeUnit.SECONDS.toNanos(8)) {
+        if (limit > FAST_ATTEMPT_NANOS) {
             CompletableFuture.delayedExecutor(8, TimeUnit.SECONDS).execute(() -> {
-                if (!pending.isDone()) trace.info("Ждём ответ API, попытка " + attempt);
+                if (!pending.isDone()) trace.info((headersReceived.get() ? "Ждём тело ответа API" : "Ждём заголовки API") + ", попытка " + attempt);
             });
         }
-        return pending.copy().orTimeout(remaining, TimeUnit.NANOSECONDS).whenComplete((reply, failure) -> {
-            if (failure instanceof java.util.concurrent.TimeoutException) pending.cancel(true);
-        }).thenCompose(reply -> {
+        return pending.copy().orTimeout(limit, TimeUnit.NANOSECONDS).whenComplete((reply, failure) -> {
+            if (failure != null) {
+                if (cause(failure) instanceof TimeoutException) pending.cancel(true);
+                trace.warn("Попытка " + attempt + (headersReceived.get() ? " после заголовков: " : " до заголовков: ") + problem(failure));
+            }
+        }).handleAsync((reply, failure) -> {
+            Throwable transportError = cause(failure);
+            boolean transientFailure = transportError instanceof TimeoutException || transportError instanceof java.net.http.HttpTimeoutException
+                || transportError instanceof java.net.SocketException;
+            boolean gatewayFailure = reply != null && switch (reply.statusCode()) {
+                case 502, 503, 504 -> true;
+                default -> false;
+            };
+            if (retryTransport && (transientFailure || gatewayFailure)
+                    && deadline - System.nanoTime() >= TimeUnit.SECONDS.toNanos(2)) {
+                trace.info("Повтор через новое соединение" + (gatewayFailure ? " после HTTP " + reply.statusCode() : ""));
+                var fresh = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+                return send(trace, request, payload, deadline, budget, anthropic, attempt + 1, fresh, false);
+            }
+            if (failure != null) return CompletableFuture.<HttpResponse<String>>failedFuture(failure);
             trace.info("Ответ HTTP " + reply.statusCode() + " прочитан, попытка " + attempt);
             if (anthropic || (reply.statusCode() != 400 && reply.statusCode() != 422))
                 return CompletableFuture.completedFuture(reply);
@@ -377,8 +407,8 @@ public final class BattleJudge {
                 payload.remove("response_format");
             } else return CompletableFuture.completedFuture(reply);
             trace.info("Повтор в оставшееся время: API отклонил параметр " + rejected);
-            return send(trace, request, payload, deadline, budget, false, attempt + 1);
-        });
+            return send(trace, request, payload, deadline, budget, false, attempt + 1, client, retryTransport);
+        }).thenCompose(result -> result);
     }
 
     private static JsonObject message(String role, String content) {

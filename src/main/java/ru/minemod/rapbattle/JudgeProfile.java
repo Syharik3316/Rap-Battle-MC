@@ -107,4 +107,12 @@ public record JudgeProfile(Mode mode, Connection connection, String endpoint, St
         }
         return uri;
     }
+
+    boolean fastRemote() {
+        return mode == Mode.FAST && connection != Connection.LOCAL;
+    }
+
+    public int verdictTimeout(int rounds) {
+        return fastRemote() ? 20 : mode.timeout(rounds);
+    }
 }

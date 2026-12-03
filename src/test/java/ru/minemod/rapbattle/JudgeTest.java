@@ -61,6 +61,7 @@ public final class JudgeTest {
             verifyLlmRequests();
             verifyLongFreestyle();
             verifyTimedProbe();
+            verifyStalledGateway();
 
             for (String line : List.of("е е коса коса", "коса скала зола гитара коса скала зола гитара коса скала зола гитара",
                     "снежок порог вокзал металл")) {
@@ -233,6 +234,55 @@ public final class JudgeTest {
             require(BattleJudge.testConnection(other, "").join().contains("лимит токенов"), "Explain exhausted reasoning budgets.");
         } finally {
             fixture.stop(0);
+        }
+    }
+
+    private static void verifyStalledGateway() throws Exception {
+        var fixture = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var workers = java.util.concurrent.Executors.newCachedThreadPool();
+        fixture.setExecutor(workers);
+        var ports = new java.util.concurrent.CopyOnWriteArrayList<Integer>();
+        var bothStalled = new java.util.concurrent.atomic.AtomicInteger();
+        var unblock = new java.util.concurrent.CountDownLatch(1);
+        fixture.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                if (exchange.getRequestURI().getPath().equals("/always-stalled")) {
+                    bothStalled.incrementAndGet();
+                    unblock.await();
+                    return;
+                }
+                ports.add(exchange.getRemoteAddress().getPort());
+                if (ports.size() == 1) {
+                    unblock.await();
+                    return;
+                }
+                String verdict = "{\"winner\":\"player\",\"reason\":\"Бис!\"}";
+                byte[] bytes = ("{\"choices\":[{\"message\":{\"content\":" + new com.google.gson.Gson().toJson(verdict)
+                    + "}}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        fixture.start();
+        try {
+            String url = "http://127.0.0.1:" + fixture.getAddress().getPort();
+            var profile = new JudgeProfile(JudgeProfile.Mode.FAST, JudgeProfile.Connection.OPENAI,
+                url, "fixture", "", JudgeProfile.Criticism.HARD);
+            var offline = new JudgeProfile(profile.mode(), profile.connection(), url + "/always-stalled",
+                profile.model(), profile.keyEnv(), profile.criticism());
+            var totalFailure = BattleJudge.testConnection(offline, "");
+            require(BattleJudge.testConnection(profile, "").get(18, java.util.concurrent.TimeUnit.SECONDS)
+                    .startsWith("Вердикт получен за "), "A stalled connection can recover before the full timeout.");
+            require(ports.size() == 2 && !ports.get(0).equals(ports.get(1)), "Retry opens a different connection.");
+            require(totalFailure.get(24, java.util.concurrent.TimeUnit.SECONDS).contains("истекло время запроса")
+                    && bothStalled.get() == 2, "Two stalls share one deadline and return a clear timeout.");
+        } finally {
+            unblock.countDown();
+            fixture.stop(0);
+            workers.shutdownNow();
         }
     }
 

@@ -320,7 +320,7 @@ public final class BattleManager {
         trace.info("Куплеты на сервере через " + Math.max(0, (now - duel.songEnds) / 1_000_000L)
             + " мс после бита; с текстом " + cleaned.stream().filter(t -> !t.transcript().isBlank()).count() + "/" + cleaned.size());
         duel.judging = true;
-        duel.deadline = now + (access.profile().mode().timeout(cleaned.size()) + 20L) * SECOND;
+        duel.deadline = now + (access.profile().verdictTimeout(cleaned.size()) + 20L) * SECOND;
         duel.revealAt = llmRequested ? now + 600_000_000L : now;
         duel.send(llmRequested ? "llm_wait" : "judging", "", "");
         BattleJudge.judge(trace, access, duel.mobName, duel.prompts, duel.verses, duel.playerRhymes, cleaned)
