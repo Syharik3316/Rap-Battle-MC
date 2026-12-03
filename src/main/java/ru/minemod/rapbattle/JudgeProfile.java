@@ -112,7 +112,13 @@ public record JudgeProfile(Mode mode, Connection connection, String endpoint, St
         return mode == Mode.FAST && connection != Connection.LOCAL;
     }
 
+    boolean glmJson() {
+        String name = model.toLowerCase(Locale.ROOT);
+        name = name.substring(name.lastIndexOf('/') + 1);
+        return connection == Connection.OPENAI && (name.startsWith("glm-5.3") || name.startsWith("glm-5.4"));
+    }
+
     public int verdictTimeout(int rounds) {
-        return fastRemote() ? 20 : mode.timeout(rounds);
+        return fastRemote() ? (glmJson() ? 24 : 20) : mode.timeout(rounds);
     }
 }

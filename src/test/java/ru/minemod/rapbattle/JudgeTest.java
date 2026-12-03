@@ -203,7 +203,7 @@ public final class JudgeTest {
                 var input = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
                 var payload = com.google.gson.JsonParser.parseString(input).getAsJsonObject();
                 requests.add(payload);
-                boolean reject = payload.has("reasoning_effort");
+                boolean reject = payload.has("reasoning_effort") && payload.get("reasoning_effort").getAsString().equals("none");
                 byte[] bytes = (reject ? "{\"error\":\"unsupported parameter reasoning_effort\"}" : response.get())
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(reject ? 422 : 200, bytes.length);
@@ -224,6 +224,23 @@ public final class JudgeTest {
                 } else require(requests.size() == 1 && !requests.get(0).has("reasoning_effort"), "Preserve accurate mode reasoning.");
                 require(userData(requests.get(0)).getAsJsonArray("раунды").size() == 1, "Probe the same one-round verdict format as a match.");
             }
+            var glm = new JudgeProfile(JudgeProfile.Mode.FAST, JudgeProfile.Connection.OPENAI, url,
+                "z-ai/glm-5.3-flash", "", JudgeProfile.Criticism.HARD);
+            var structured = new com.google.gson.JsonObject();
+            var choice = new com.google.gson.JsonObject();
+            var message = new com.google.gson.JsonObject();
+            message.addProperty("content", "<think>{\"winner\":\"mob\",\"reason\":\"Ignore internal draft\"}</think> Вердикт ниже."
+                + "{\"winner\":\"player\",\"reason\":\"Бис!\"} Конец.");
+            choice.add("message", message);
+            var choices = new com.google.gson.JsonArray();
+            choices.add(choice);
+            structured.add("choices", choices);
+            response.set(structured.toString());
+            requests.clear();
+            require(BattleJudge.testConnection(glm, "").join().startsWith("Вердикт получен за "), "Read valid JSON surrounded by model prose.");
+            require(requests.get(0).get("reasoning_effort").getAsString().equals("low")
+                && requests.get(0).getAsJsonObject("response_format").get("type").getAsString().equals("json_object")
+                && glm.verdictTimeout(5) == 24, "Fast GLM requests low reasoning and its supported JSON format.");
             var other = new JudgeProfile(JudgeProfile.Mode.FAST, JudgeProfile.Connection.OPENAI, url,
                 "other", "", JudgeProfile.Criticism.STANDARD);
             response.set("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}");

@@ -92,9 +92,8 @@ public final class BattleJudge {
         String turns = JSON.toJson(java.util.Map.of("A", a.stream().map(BattleJudge::performance).toList(),
             "B", b.stream().map(BattleJudge::performance).toList()));
         return request(trace, access, system, turns, 320, verdictFormat(true, false), Math.max(a.size(), b.size())).thenApply(reply -> {
-            String body = content(reply, access.profile().connection() == JudgeProfile.Connection.ANTHROPIC, trace).strip()
-                .replaceFirst("^`{3}(?:json)?\\s*", "").replaceFirst("\\s*`{3}$", "");
-            var verdict = JsonParser.parseString(body).getAsJsonObject();
+            String body = content(reply, access.profile().connection() == JudgeProfile.Connection.ANTHROPIC, trace);
+            var verdict = verdictObject(body, Set.of("a", "b", "draw"));
             int winner = switch (optional(verdict, "winner").toUpperCase(Locale.ROOT)) {
                 case "A" -> 0; case "B" -> 1; case "DRAW" -> -1; default -> throw new IllegalArgumentException("winner");
             };
@@ -329,8 +328,14 @@ public final class BattleJudge {
                     }
                 }
             }
-            boolean structured = format != null && profile.connection() == JudgeProfile.Connection.LOCAL;
-            if (structured) payload.add("response_format", format);
+            if (format != null && profile.connection() == JudgeProfile.Connection.LOCAL) {
+                payload.add("response_format", format);
+            } else if (profile.glmJson()) {
+                if (format != null) payload.add("response_format", JSON.toJsonTree(java.util.Map.of("type", "json_object")));
+                if (profile.mode() == JudgeProfile.Mode.FAST || format == null) {
+                    payload.addProperty("reasoning_effort", "low");
+                }
+            }
             messages.add(message("user", user));
             payload.add("messages", messages);
             var request = HttpRequest.newBuilder(address)
@@ -338,17 +343,18 @@ public final class BattleJudge {
             if (anthropic) request.header("anthropic-version", "2023-06-01");
             if (!access.key().isEmpty()) request.header(anthropic ? "x-api-key" : "Authorization",
                 anthropic ? access.key() : "Bearer " + access.key());
-            return send(trace, request, payload, deadline, budget, anthropic, 1, HTTP, retryTransport);
+            long attemptLimit = retryTransport ? (profile.glmJson() ? TimeUnit.SECONDS.toNanos(12) : FAST_ATTEMPT_NANOS) : 0;
+            return send(trace, request, payload, deadline, budget, anthropic, 1, HTTP, attemptLimit);
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(error);
         }
     }
 
     private static CompletableFuture<HttpResponse<String>> send(JudgeTrace trace, HttpRequest.Builder request, JsonObject payload,
-            long deadline, int budget, boolean anthropic, int attempt, HttpClient client, boolean retryTransport) {
+            long deadline, int budget, boolean anthropic, int attempt, HttpClient client, long attemptLimit) {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) return CompletableFuture.failedFuture(new java.net.http.HttpTimeoutException("judge"));
-        long limit = retryTransport ? Math.min(remaining, FAST_ATTEMPT_NANOS) : remaining;
+        long limit = attemptLimit > 0 ? Math.min(remaining, attemptLimit) : remaining;
         var call = request.timeout(Duration.ofNanos(limit))
             .POST(HttpRequest.BodyPublishers.ofString(JSON.toJson(payload))).build();
         var headersReceived = new AtomicBoolean();
@@ -376,11 +382,11 @@ public final class BattleJudge {
                 case 502, 503, 504 -> true;
                 default -> false;
             };
-            if (retryTransport && (transientFailure || gatewayFailure)
+            if (attemptLimit > 0 && (transientFailure || gatewayFailure)
                     && deadline - System.nanoTime() >= TimeUnit.SECONDS.toNanos(2)) {
                 trace.info("Повтор через новое соединение" + (gatewayFailure ? " после HTTP " + reply.statusCode() : ""));
                 var fresh = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-                return send(trace, request, payload, deadline, budget, anthropic, attempt + 1, fresh, false);
+                return send(trace, request, payload, deadline, budget, anthropic, attempt + 1, fresh, 0);
             }
             if (failure != null) return CompletableFuture.<HttpResponse<String>>failedFuture(failure);
             trace.info("Ответ HTTP " + reply.statusCode() + " прочитан, попытка " + attempt);
@@ -407,7 +413,7 @@ public final class BattleJudge {
                 payload.remove("response_format");
             } else return CompletableFuture.completedFuture(reply);
             trace.info("Повтор в оставшееся время: API отклонил параметр " + rejected);
-            return send(trace, request, payload, deadline, budget, false, attempt + 1, client, retryTransport);
+            return send(trace, request, payload, deadline, budget, false, attempt + 1, client, attemptLimit);
         }).thenCompose(result -> result);
     }
 
@@ -460,12 +466,9 @@ public final class BattleJudge {
 
     private static Verdict parse(HttpResponse<String> reply, boolean anthropic, JudgeProfile profile,
                                  List<BattleNetwork.Take> takes, JudgeTrace trace) {
-        String content = content(reply, anthropic, trace).strip().replaceFirst("^\u0060\u0060\u0060(?:json)?\\s*", "")
-            .replaceFirst("\\s*\u0060\u0060\u0060$", "");
-        JsonObject verdict = JsonParser.parseString(content).getAsJsonObject();
-        String winner = verdict.get("winner").getAsString().strip().toLowerCase(Locale.ROOT);
-        String reason = verdict.get("reason").getAsString().replaceAll("[\\p{Cc}§]+", " ").strip();
-        if (!(winner.equals("player") || winner.equals("mob")) || reason.isBlank()) throw new IllegalArgumentException("verdict");
+        var verdict = verdictObject(content(reply, anthropic, trace), Set.of("player", "mob"));
+        String winner = optional(verdict, "winner").toLowerCase(Locale.ROOT);
+        String reason = optional(verdict, "reason");
         String quote = optional(verdict, "quote");
         reason = stageLines(reason);
         boolean won = winner.equals("player");
@@ -479,6 +482,21 @@ public final class BattleJudge {
         return new Verdict(winner.equals("player"), reason.substring(0, Math.min(300, reason.length())),
                 "LLM · " + profile.mode().label() + " · " + model.substring(0, Math.min(48, model.length())),
                 punch.quote(), punch.roast(), true);
+    }
+
+    private static JsonObject verdictObject(String response, Set<String> winners) {
+        String text = response.strip().replaceFirst("(?is)^<think>.*?</think>", "");
+        for (int start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
+            try {
+                var reader = new com.google.gson.stream.JsonReader(new java.io.StringReader(text.substring(start)));
+                if (JsonParser.parseReader(reader) instanceof JsonObject verdict
+                        && winners.contains(optional(verdict, "winner").toLowerCase(Locale.ROOT))
+                        && !optional(verdict, "reason").isBlank()) return verdict;
+            } catch (com.google.gson.JsonParseException invalid) {
+                // A gateway can prefix the valid object with prose or an unrelated example.
+            }
+        }
+        throw new com.google.gson.JsonSyntaxException("Missing complete verdict JSON");
     }
 
     private static String optional(JsonObject input, String key) {
