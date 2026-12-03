@@ -41,6 +41,14 @@ final class StageEffects {
         play(mc, SoundEvents.NOTE_BLOCK_BASEDRUM.value(), .54f, .8f);
     }
 
+    void bossBeat(Minecraft mc, boolean dragon, boolean returning) {
+        if (returning) {
+            play(mc, dragon ? SoundEvents.AMETHYST_BLOCK_CHIME : SoundEvents.NOTE_BLOCK_BELL.value(), 1.24f, .52f);
+        } else {
+            play(mc, SoundEvents.WARDEN_HEARTBEAT, dragon ? .84f : .69f, .47f);
+        }
+    }
+
     void drum(Minecraft mc, long now) {
         if (now < nextDrum) return;
         double elapsed = seconds(now);

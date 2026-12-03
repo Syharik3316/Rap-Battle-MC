@@ -6,11 +6,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 import ru.minemod.rapbattle.BattleNetwork;
 import ru.minemod.rapbattle.BattleTimeline;
+import ru.minemod.rapbattle.BossRhythm;
 
 final class BattleScreen extends Screen {
     private BattleNetwork.State state;
@@ -26,6 +28,7 @@ final class BattleScreen extends Screen {
     private int scheduled, requestedReply;
     private final boolean comebacks = ru.minemod.rapbattle.RapSettings.battleOptions().comebacks();
     private int announced;
+    private int lastBossStep = -1;
     private int vocalBar = -1;
     private int vocalWord = -1;
     private int checkedBars;
@@ -40,6 +43,8 @@ final class BattleScreen extends Screen {
     private boolean leaving;
     private boolean dismissed;
     private boolean archived;
+    private PunchPlayer punch;
+    private Button punchButton;
     private final BattleReplayVoice playback;
     private final Screen replayParent;
     private final double replayEnd;
@@ -60,6 +65,7 @@ final class BattleScreen extends Screen {
         music = new BattleRecord(state.track(), bpm);
         verses = new ArrayList<>(state.mobVerses().stream().map(MobVerse::parse).toList());
         playback = replay == null ? null : new BattleReplayVoice(replay.audio());
+        if (replay != null && replay.entry().highlight()) punch = new PunchPlayer(() -> BattleArchive.punch(replay.entry()));
         replayParent = parent;
         replayEnd = replay == null ? 0 : replay.entry().beats();
     }
@@ -71,11 +77,18 @@ final class BattleScreen extends Screen {
     void update(BattleNetwork.State next) {
         if (!state.phase().equals(next.phase())) effects.begin(System.nanoTime());
         state = next;
-        if ((ended() || state.phase().equals("closed")) && !archived && mic.recording()) {
+        if ((ended() || state.phase().equals("closed")) && !archived) {
             archived = true;
             mic.endTake();
-            BattleArchive.save(state, mic.recordings(state.prompts().size()),
-                Math.max(.05, Math.min(total, beat(System.nanoTime()))), mic.highlight(state.quote(), state.prompts().size()));
+            List<byte[]> recordings = mic.recordings(state.prompts().size());
+            var cut = mic.highlight(state.quote(), state.prompts().size());
+            if (cut != null) {
+                var result = state;
+                punch = new PunchPlayer(() -> PunchClip.mix(recordings.get(cut.round()), cut, result.track(), result.bpm(),
+                    playerStart(cut.round() + 1), result.boss()));
+                rebuildWidgets();
+            }
+            if (mic.recording()) BattleArchive.save(state, recordings, Math.max(.05, Math.min(total, beat(System.nanoTime()))), punch);
         }
         if (!state.phase().equals("live")) {
             music.stop();
@@ -91,6 +104,8 @@ final class BattleScreen extends Screen {
     @Override public boolean isPauseScreen() { return false; }
 
     @Override protected void init() {
+        punchButton = punch == null ? null : addRenderableWidget(punch.button(Math.min(142, width - 18)));
+        if (punchButton != null) punchButton.visible = false;
         if (!started) effects.begin(System.nanoTime());
         if (!started && (state.phase().equals("live") || playback != null)) {
             started = true;
@@ -149,7 +164,7 @@ final class BattleScreen extends Screen {
         }
         int round = round(beat);
         int first = playerStart(round);
-        bossAccent(beat, round);
+        bossAccent(position, round);
         if (scheduled != round) {
             mic.startTake(round, epoch + Math.round(first * nanosPerBeat),
                     epoch + Math.round((first + BattleTimeline.LIVE_BEATS) * nanosPerBeat), bpm);
@@ -199,7 +214,7 @@ final class BattleScreen extends Screen {
         }
         int round = round((int) position);
         int first = playerStart(round);
-        bossAccent((int) position, round);
+        bossAccent(position, round);
         if (position >= first) {
             music.stopVoice();
             playback.play(round - 1, (position - first) * 60 / bpm);
@@ -208,12 +223,22 @@ final class BattleScreen extends Screen {
         }
     }
 
-    private void bossAccent(int beat, int round) {
-        int turnBeat = beat - playerStart(round);
-        music.duck(ru.minemod.rapbattle.BossRhythm.silent(state.boss(), round, turnBeat));
-        if (!state.boss().isEmpty() && beat >= BattleTimeline.COUNT_IN && announced != round) {
+    private void bossAccent(double beat, int round) {
+        String boss = state.boss();
+        if (boss.isEmpty()) return;
+        double turnBeat = beat - playerStart(round);
+        music.gain(BossRhythm.gain(boss, round, turnBeat));
+        if (beat >= BattleTimeline.COUNT_IN && announced != round) {
             announced = round;
-            effects.bossRound(minecraft, state.boss(), round);
+            effects.bossRound(minecraft, boss, round);
+        }
+        int step = (int) turnBeat;
+        if (turnBeat < 0 || lastBossStep == (int) beat) return;
+        lastBossStep = (int) beat;
+        int quiet = BossRhythm.quietStart(boss, round);
+        int back = BossRhythm.returnBeat(boss, round);
+        if (step == back || step >= quiet && step < back && (step - quiet) % 2 == 0) {
+            effects.bossBeat(minecraft, boss.equals("dragon"), step == back);
         }
     }
 
@@ -293,31 +318,15 @@ final class BattleScreen extends Screen {
         var combo = live ? new LiveStage.Combo(streak, lastRhyme, pulse) : LiveStage.Combo.NONE;
         hud.render(g, minecraft, width, height, state, stage, position, remaining, bpm,
             Math.round(visibleCold), live ? mic.levels() : null, music.credit(), status, verses,
-            effects.seconds(now), effects.drumPulse(now), combo, playback != null);
-        if (!state.boss().isEmpty() && (stage.equals("MOB") || live))
-            bossCue(g, round, position - start, playback == null ? mic.beatMask(round) : 0);
+            effects.seconds(now), effects.drumPulse(now), combo, playback != null,
+            live && playback == null ? mic.beatMask(round) : 0, ended() ? punchButton : null);
+        if (punchButton != null) punchButton.visible = ended();
         super.render(g, mouseX, mouseY, delta);
     }
 
-    private void bossCue(GuiGraphics g, int round, double pos, int mask) {
-        boolean dragon = state.boss().equals("dragon");
-        int targets = ru.minemod.rapbattle.BossRhythm.targets(state.boss(), round);
-        int step = (int)Math.floor(pos);
-        String hint = dragon ? "Кристаллы · акцент на сиреневых долях"
-            : ru.minemod.rapbattle.BossRhythm.silent("wither", round, step) ? "Тишина · держи темп" : "Иссушитель · поймай возврат бита";
-        int x = width / 2 - 48, y = 10;
-        g.fill(x - 64, 0, x + 160, 20, 0xdf17101e);
-        g.drawCenteredString(font, hint, width / 2, 1, dragon ? 0xffe6bcff : 0xffb6ffda);
-        for (int i = 0; i < 16; i++) {
-            boolean target = (targets & 1 << i) != 0;
-            int color = target ? (mask & 1 << i) != 0 ? 0xff67ffc4 : 0xffc68aff : 0xff59616d;
-            g.fill(x + 6*i, y + (target ? 1 : 3), x + 6*i + 4, y + 6, color);
-            if (i == step) g.fill(x + 6*i, y + 7, x + 6*i + 4, y + 9, -1);
-        }
-    }
-
     @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
-        if (ended() && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
+        if (ended() && (punchButton == null || getFocused() != punchButton)
+                && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
             onClose();
             return true;
         }
@@ -338,6 +347,7 @@ final class BattleScreen extends Screen {
     }
 
     @Override public void removed() {
+        if (punch != null) punch.close();
         mic.close();
         music.stop();
         if (playback != null) {

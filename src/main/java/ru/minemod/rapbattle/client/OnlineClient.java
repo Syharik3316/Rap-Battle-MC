@@ -61,6 +61,8 @@ public final class OnlineClient {
                                 () -> {
                                     if (connection != null && mc.getConnection() == connection)
                                         OnlineNetwork.toServer(new OnlineNetwork.Saved(d.id()));
+                                    if (mc.screen instanceof OnlineScreen screen && screen.matches(d.id()))
+                                        screen.recordingSaved(dir, d.id());
                                     notice("Запись дуэли сохранена в архиве.");
                                 });
                     } catch (Exception e) {

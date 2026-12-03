@@ -69,13 +69,8 @@ final class OnlineArchiveScreen extends Screen {
             int punch = e.punchTurn();
             int rowWidth = punch < 0 ? w : w - 67;
             if (punch >= 0) addRenderableWidget(Button.builder(Component.literal("Панч ▶"), button ->
-                minecraft.setScreen(new PunchScreen(this, e.quote(), e.id(), () -> {
-                    byte[] wave = OnlineArchive.open(dir,e.id()).waves().get(punch);
-                    try (var in = javax.sound.sampled.AudioSystem.getAudioInputStream(new java.io.ByteArrayInputStream(wave))) {
-                        byte[] pcm = in.readAllBytes();
-                        return PunchClip.mix(pcm,new PunchClip.Cut(punch,0,pcm.length/2),e.options().track(),e.bpm(),4+16*punch,"");
-                    }
-                }))).bounds(x+w-63,28+i*22,63,20).build());
+                minecraft.setScreen(new PunchScreen(this, e.quote(), e.id(), () ->
+                    PunchClip.online(OnlineArchive.open(dir, e.id()))))).bounds(x+w-63,28+i*22,63,20).build());
             addRenderableWidget(
                     Button.builder(
                                     Component.literal(font.plainSubstrByWidth(label, rowWidth - 10)),

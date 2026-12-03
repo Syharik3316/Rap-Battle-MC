@@ -52,10 +52,19 @@ public final class JudgeTest {
                 && Comebacks.replaceLast(baseVerse,fallback).equals("один\nдва\nтри\n"+fallback), "Only the last line becomes a verified reply.");
             for (int round = 1; round <= 5; round++) {
                 int mask = BossRhythm.targets("dragon",round);
-                require(Integer.bitCount(mask) == 4 && BossRhythm.bonus("dragon",round,mask) == 12
-                    && BossRhythm.bonus("dragon",round,~mask) == 0, "Only crystal accents count.");
-                int back = Integer.numberOfTrailingZeros(BossRhythm.targets("wither",round));
-                require(BossRhythm.silent("wither",round,back-1) && !BossRhythm.silent("wither",round,back), "Return beat is audible.");
+                require(Integer.bitCount(mask) == 1 && BossRhythm.returnBeat("dragon", round) % 4 == 0
+                    && BossRhythm.bonus("dragon",round,mask) == 12
+                    && BossRhythm.bonus("dragon",round,~mask) == 0, "The single crystal scores at the start of its bar.");
+                for (String boss : List.of("wither", "dragon")) {
+                    int back = BossRhythm.returnBeat(boss, round);
+                    int start = BossRhythm.quietStart(boss, round);
+                    require(back - start == (boss.equals("wither") && round >= 3 ? 8 : 4), "Quiet window fits whole bars.");
+                    require(BossRhythm.gain(boss, round, start) == 1 && BossRhythm.gain(boss, round, back) == 1,
+                        "Full volume before the fade and on the target beat.");
+                    double low = BossRhythm.gain(boss, round, back - 1);
+                    require(low > 0 && low < .2 && BossRhythm.gain(boss, round, back - .1) > low,
+                        "The beat remains audible and fades back in.");
+                }
             }
             require(MobBoasts.line("minecraft:iron_golem","Голем").contains("Мак"), "Golem remembers the poppy.");
             verifyLlmRequests();

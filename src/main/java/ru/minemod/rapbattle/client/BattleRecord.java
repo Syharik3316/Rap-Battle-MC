@@ -28,7 +28,7 @@ public final class BattleRecord {
     private static final class BeatStream extends SimpleSoundInstance implements net.minecraft.client.resources.sounds.TickableSoundInstance {
         @Override public void tick() {}
         @Override public boolean isStopped() { return false; }
-        void duck(boolean quiet) { volume = quiet ? .0001f : .72f; }
+        void gain(double gain) { volume = .72f * (float) gain; }
         volatile long audioStarted;
         BeatStream(String id) {
             super(ResourceLocation.fromNamespaceAndPath("rapbattle", "stage." + id), SoundSource.RECORDS,
@@ -106,7 +106,7 @@ public final class BattleRecord {
         Minecraft.getInstance().getSoundManager().play(adlib);
     }
 
-    void duck(boolean quiet) { if (playing != null) playing.duck(quiet); }
+    void gain(double gain) { if (playing != null) playing.gain(gain); }
 
     void stopVoice() {
         if (adlib != null) {

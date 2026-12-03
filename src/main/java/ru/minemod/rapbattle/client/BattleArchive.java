@@ -31,22 +31,21 @@ final class BattleArchive {
         return Minecraft.getInstance().gameDirectory.toPath().resolve("rapbattle-recordings");
     }
 
-    static void save(State state, List<byte[]> recordings, double beats, PunchClip.Cut cut) {
+    static void save(State state, List<byte[]> recordings, double beats, PunchPlayer player) {
         Path directory = directory();
         long date = Instant.now().toEpochMilli();
-        CompletableFuture.runAsync(() -> {
+        CompletableFuture<byte[]> punch = player == null ? CompletableFuture.completedFuture(null)
+            : player.clip().exceptionally(error -> {
+                LogUtils.getLogger().warn("Could not mix Rap Battle highlight", error);
+                return null;
+            });
+        punch.thenAcceptAsync(wav -> {
             try {
                 Files.createDirectories(directory);
                 Path temp = Files.createTempFile(directory, "recording-", ".tmp");
                 try {
                     try (var zip = new ZipOutputStream(Files.newOutputStream(temp))) {
-                        if (cut != null) {
-                            try {
-                                byte[] wav = PunchClip.mix(recordings.get(cut.round()), cut, state.track(), state.bpm(),
-                                    20 + 32 * cut.round(), state.boss());
-                                add(zip, "punch.wav", wav);
-                            } catch (IOException error) { LogUtils.getLogger().warn("Could not mix Rap Battle highlight", error); }
-                        }
+                        if (wav != null) add(zip, "punch.wav", wav);
                         add(zip, "battle.json", JSON.toJson(new Metadata(state, date, beats)).getBytes(StandardCharsets.UTF_8));
                         for (int i = 0; i < recordings.size(); i++) {
                             if (recordings.get(i).length > 0) add(zip, filename(i), VoiceInput.wave(recordings.get(i)));

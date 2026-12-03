@@ -7,12 +7,26 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import ru.minemod.rapbattle.BossRhythm;
+import ru.minemod.rapbattle.OnlineArchive;
 import ru.minemod.rapbattle.audio.VoiceMeter;
 
 final class PunchClip {
     record Span(String text, int fromMs, int toMs) {}
     record Cut(int round, int from, int to) {} // PCM frame indices, ending exclusive.
     private PunchClip() {}
+
+    static byte[] online(OnlineArchive.Replay replay) throws IOException {
+        var entry = replay.entry();
+        int turn = entry.punchTurn();
+        if (turn < 0) throw new IOException("Missing duel highlight");
+        byte[] wav = replay.waves().get(turn);
+        try (var input = javax.sound.sampled.AudioSystem.getAudioInputStream(new java.io.ByteArrayInputStream(wav))) {
+            byte[] pcm = input.readAllBytes();
+            return mix(pcm, new Cut(turn, 0, pcm.length / 2), entry.options().track(), entry.bpm(), 4 + 16 * turn, "");
+        } catch (javax.sound.sampled.UnsupportedAudioFileException error) {
+            throw new IOException("Invalid duel audio", error);
+        }
+    }
 
     static Optional<Cut> locate(int round, String quote, String verse, int frames, List<Span> spans) {
         if (quote.isBlank() || !verse.contains(quote) || frames <= 0) return Optional.empty();
@@ -61,8 +75,8 @@ final class PunchClip {
                         for (int c = 0; c < channels; c++) sum += bytes.getShort(pos + 2*c);
                         int idx = (cut.from() + output) * 2;
                         short voice = (short)((pcm[idx] & 255) | pcm[idx+1] << 8);
-                        int beat = (int)((cut.from() + output) * (double)bpm / (16000 * 60));
-                        double gain = BossRhythm.silent(boss, cut.round()+1, beat) ? 0 : .30;
+                        double beat = (cut.from() + output) * (double)bpm / (VoiceMeter.RATE * 60);
+                        double gain = .30 * BossRhythm.gain(boss, cut.round() + 1, beat);
                         int value = Math.max(-32768, Math.min(32767, (int)(voice * .92 + gain * sum / channels)));
                         mixed[2*output] = (byte)value;
                         mixed[2*output+1] = (byte)(value >> 8);

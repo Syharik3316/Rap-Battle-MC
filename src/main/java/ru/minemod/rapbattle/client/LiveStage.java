@@ -7,6 +7,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
@@ -15,6 +16,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import ru.minemod.rapbattle.BattleNetwork;
 import ru.minemod.rapbattle.BattleTimeline;
+import ru.minemod.rapbattle.BossRhythm;
 
 /** Translucent rhythm HUD. All timing and performance feedback comes from the live battle. */
 final class LiveStage {
@@ -34,21 +36,37 @@ final class LiveStage {
         static final Combo NONE = new Combo(0, false, 0);
     }
 
+    record Practice(int tier, boolean freestyle, List<List<String>> rhymes) {}
+
     void render(GuiGraphics g, Minecraft mc, int w, int h, BattleNetwork.State s,
                 String stage, double beat, int remainingBeats, int bpm, int cold,
                 float[] levels, String track, String status, List<MobVerse> verses,
-                double stageSeconds, float drum, Combo combo, boolean replay) {
+                double stageSeconds, float drum, Combo combo, boolean replay, int accents, Button punch) {
+        render(g, mc, w, h, s, null, stage, beat, remainingBeats, bpm, cold, levels, track, status, verses,
+            stageSeconds, drum, combo, replay, accents, punch);
+    }
+
+    void practice(GuiGraphics g, Minecraft mc, int w, int h, Practice practice, double beat, int remaining,
+            int bpm, int cold, float[] levels, String track, String status, Combo combo) {
+        render(g, mc, w, h, null, practice, beat < BattleTimeline.COUNT_IN ? "INTRO" : "LIVE",
+            beat, remaining, bpm, cold, levels, track, status, List.of(), 0, 0, combo, false, 0, null);
+    }
+
+    private void render(GuiGraphics g, Minecraft mc, int w, int h, BattleNetwork.State s, Practice practice,
+                String stage, double beat, int remainingBeats, int bpm, int cold,
+                float[] levels, String track, String status, List<MobVerse> verses,
+                double stageSeconds, float drum, Combo combo, boolean replay, int accents, Button punch) {
         float scale = Math.max(.05f, Math.min(1.45f, Math.min((w - 4f) / 320f, (h - 3f) / 252f)));
         int width = Math.min(540, (int) (w / scale));
         int height = (int) (h / scale);
         Font f = mc.font;
-        if (!s.battleId().equals(battleId)) {
+        if (s != null && !s.battleId().equals(battleId)) {
             battleId = s.battleId();
             alias = null;
             species = s.mobName();
             translation = "КУПЛЕТ СОПЕРНИКА";
         }
-        if (alias == null) {
+        if (s != null && alias == null) {
             var type = net.minecraft.resources.ResourceLocation.tryParse(s.mobType());
             String id = type == null ? "" : type.getPath();
             if (!replay && mc.level != null && mc.level.getEntity(s.mobEntityId()) instanceof LivingEntity entity) {
@@ -64,7 +82,11 @@ final class LiveStage {
                 default -> "КУПЛЕТ СОПЕРНИКА";
             };
         }
-        String artist = alias == null ? s.mobName() : alias;
+        String artist = s == null ? "Тренировка" : alias;
+        String boss = s == null ? "" : s.boss();
+        boolean dragon = boss.equals("dragon");
+        boolean freestyle = s == null ? practice.freestyle() : s.freestyle();
+        var rhymes = s == null ? practice.rhymes() : s.playerRhymes();
         boolean live = stage.equals("LIVE");
         boolean mob = stage.equals("MOB");
         boolean stopped = stage.equals("STOPPED");
@@ -74,10 +96,13 @@ final class LiveStage {
         boolean llm = stage.equals("LLM");
         int accent = mob ? ORANGE : ended ? (won ? GOLD : PINK) : llm ? ICE : GREEN;
         int tick = (int) Math.floor(Math.max(0, beat));
-        int rounds = s.prompts().size();
-        int round = Mth.clamp((tick - BattleTimeline.COUNT_IN) / BattleTimeline.ROUND_BEATS, 0, rounds - 1);
-        int difficulty = s.tier();
-        String prompt = s.prompts().get(round);
+        int rounds = rhymes.size();
+        int beatsPerRound = practice == null ? BattleTimeline.ROUND_BEATS : BattleTimeline.LIVE_BEATS;
+        int round = Mth.clamp((tick - BattleTimeline.COUNT_IN) / beatsPerRound, 0, rounds - 1);
+        int difficulty = s == null ? practice.tier() : s.tier();
+        String prompt = s == null ? "" : s.prompts().get(round);
+        double turnBeat = beat - (BattleTimeline.COUNT_IN + round * beatsPerRound + BattleTimeline.MOB_BEATS);
+        if (live && !boss.isEmpty()) bossVignette(g, w, h, BossRhythm.pressure(boss, round + 1, turnBeat), turnBeat, dragon);
         int line = Mth.clamp((BattleTimeline.LIVE_BEATS - Math.max(1, remainingBeats)) / 4, 0, 3);
         double phase = Math.max(0, beat) - tick;
         float kick = (float) Math.max(0, 1 - phase * 4);
@@ -93,10 +118,11 @@ final class LiveStage {
         g.pose().scale(scale, scale, 1);
         int headCenter = width / 2;
         String difficultyName = difficulty == 1 ? "Лёгкий" : difficulty == 2 ? "Средний" : "Сложный";
-        String info = (s.boss().isEmpty() ? difficultyName : s.boss().equals("dragon") ? "ФИНАЛ КРАЯ" : "ТРИ ГОЛОВЫ")
+        String info = s == null ? difficultyName + " · " + (4 * rounds) + " тактов"
+            : (boss.isEmpty() ? difficultyName : dragon ? "ФИНАЛ КРАЯ" : "ТРИ ГОЛОВЫ")
                 + " · " + (round + 1) + "/" + rounds + "    " + species + " · " + s.wins() + "/" + s.goal() + " побед";
-        if (!s.boss().isEmpty() && !ended) {
-            int shade = s.boss().equals("dragon") ? 0xffc98aff : 0xff81e4b7;
+        if (!boss.isEmpty() && !ended) {
+            int shade = dragon ? 0xffc98aff : 0xff81e4b7;
             int rail = Math.min(150, width / 3);
             int accentStart = BattleTimeline.COUNT_IN + round * BattleTimeline.ROUND_BEATS;
             double opening = beat - accentStart;
@@ -136,10 +162,16 @@ final class LiveStage {
             int x = (width - boxW) / 2;
             int top = headY + (s.wins() >= s.goal() ? 77 : 63);
             int bottom = hudBottom - 18;
-            g.fill(x, top, x + boxW, bottom, 0xdd201922);
-            g.fill(x, top, x + boxW, top + 2, accent);
-            verdict.draw(g, f, s.reason(), s.quote(), s.roast(), x + 8, top + 7, boxW - 16, bottom - top - 12);
-            pill(g, f, replay ? "Enter · в архив" : "Enter · вернуться в мир", headCenter, hudBottom - 12, width, CREAM);
+            panel(g, x, top, x + boxW, bottom, accent);
+            int buttonSpace = punch == null ? 0 : (int) Math.ceil(punch.getHeight() / scale) + 4;
+            int buttonY = verdict.draw(g, f, s.reason(), s.quote(), s.roast(),
+                x + 8, top + 7, boxW - 16, bottom - top - 12, buttonSpace);
+            if (punch != null) {
+                punch.setX((w - punch.getWidth()) / 2);
+                punch.setY(Math.round(buttonY * scale));
+            }
+            String exitKey = punch != null && punch.isFocused() ? "Esc" : "Enter";
+            pill(g, f, exitKey + (replay ? " · в архив" : " · вернуться в мир"), headCenter, hudBottom - 12, width, CREAM);
             g.pose().popPose();
             return;
         }
@@ -161,7 +193,9 @@ final class LiveStage {
             pill(g, f, replay ? "ПОВТОР БАТТЛА" : "На зелёном — читай в микрофон", headCenter, headY + 54, width - 32, CREAM);
         } else if (live || mob) {
             Component cue = mob ? spotlight(verses.get(round).lines().get(line), tick % 4 + phase)
-                : Component.literal(s.freestyle() ? "СВОБОДНЫЙ ФРИСТАЙЛ" : "Тема · " + prompt);
+                : !boss.isEmpty() ? bossInstruction(boss, round + 1, turnBeat, accents, replay)
+                : Component.literal(freestyle ? "СВОБОДНЫЙ ФРИСТАЙЛ"
+                    : practice == null ? "Тема · " + prompt : "Рифма · " + rhymes.get(round).get(line));
             List<FormattedCharSequence> subtitle = f.split(cue, Math.min(usableW, 355));
             int y = headY + 25;
             for (int i = 0; i < Math.min(2, subtitle.size()); i++) {
@@ -175,6 +209,9 @@ final class LiveStage {
             }
             if (live) {
                 drawCombo(g, f, headCenter, headY + 44, combo, cold, kick);
+            } else if (!boss.isEmpty()) {
+                pill(g, f, dragon ? "Твой ход · выдели слог на «Кристалле»" : "Твой ход · выдели слог на «Возврате»",
+                    headCenter, headY + 54, width - 18, dragon ? 0xffcc9aff : ICE);
             }
         } else if (llm) {
             drawSuspense(g, f, headCenter, headY + 71, width, stageSeconds, drum);
@@ -186,14 +223,16 @@ final class LiveStage {
         if (intro || live || mob) {
             int seconds = (int) Math.ceil(remainingBeats * 60.0 / Math.max(1, bpm));
             int labelY = padY - 12;
-            String label = intro ? "ДО НАЧАЛА" : mob ? translation : "СТРОКА " + (line + 1) + "/4";
+            String label = intro ? "ДО НАЧАЛА" : mob ? translation
+                : practice != null ? "ТАКТ " + (4 * round + line + 1) + "/" + (4 * rounds)
+                : "СТРОКА " + (line + 1) + "/4";
             badge(g, f, label, gridX, labelY, accent);
             String time = seconds + " с";
             badge(g, f, time, gridX + gridW - f.width(time) - 7, labelY, CREAM);
             int active = intro ? -1 : (tick - BattleTimeline.COUNT_IN) / 4;
             g.enableScissor(Math.round(offset + (gridX - 5) * scale), Math.round(padY * scale),
                 Math.round(offset + (gridX + gridW + 4) * scale), Math.round((padY + VIEWPORT_HEIGHT) * scale));
-            drawRows(g, f, verses, s.playerRhymes(), active, tick, phase, gridX, padY, gridW, kick, combo);
+            drawRows(g, f, verses, rhymes, active, tick, phase, gridX, padY, gridW, kick, combo, boss, round, accents);
             g.disableScissor();
             int gaugeX = width - 29;
             drawThermometer(g, f, gaugeX, padY + 4, 53, cold, live || mob && round > 0, kick);
@@ -206,9 +245,50 @@ final class LiveStage {
         }
         String feedback = status == null || status.isBlank() ? bpm + " BPM" : status;
         badge(g, f, fit(f, feedback, width - 110), 9, footerY, live ? GREEN : MUTED);
-        String esc = replay ? "Esc · в архив" : "Esc · сдаться";
+        String esc = replay ? "Esc · в архив" : practice != null ? "Esc · настройки" : "Esc · сдаться";
         badge(g, f, esc, width - 8 - f.width(esc) - 7, footerY, MUTED);
         g.pose().popPose();
+    }
+
+    private static Component bossInstruction(String boss, int round, double beat, int accents, boolean replay) {
+        int target = BossRhythm.returnBeat(boss, round);
+        boolean dragon = boss.equals("dragon");
+        String text;
+        int tint = dragon ? 0xffcc9aff : ICE;
+        if (beat >= target + .42 && replay) {
+            text = dragon ? "Кристалл · доля пройдена" : "Бит вернулся";
+        } else if (beat >= target + .42) {
+            boolean hit = (accents & 1 << target) != 0;
+            text = hit ? (dragon ? "Кристалл разбит · +12" : "Бит пойман · +12")
+                : dragon ? "Кристалл уцелел · продолжай читать" : "Возврат пропущен · продолжай читать";
+            tint = hit ? GREEN : CREAM;
+        } else if (beat >= target - .35) {
+            text = dragon ? "СЕЙЧАС · разбей кристалл голосом!" : "СЕЙЧАС · акцент на возврате бита!";
+        } else if (beat >= BossRhythm.quietStart(boss, round)) {
+            int left = (int) Math.ceil(target - beat);
+            text = (dragon ? "Акцент на кристалле через " : "Акцент на возврате через ") + left + " дол.";
+        } else {
+            text = dragon ? "Выдели слог на ячейке «Кристалл»" : "Выдели слог на ячейке «Возврат»";
+        }
+        return Component.literal(text).withStyle(Style.EMPTY.withColor(tint & 0xffffff));
+    }
+
+    private static void bossVignette(GuiGraphics g, int w, int h, double pressure, double beat, boolean dragon) {
+        if (pressure <= 0) return;
+        double cycle = beat % 2;
+        double pulse = Math.max(0, 1 - cycle * 4) + .55 * Math.max(0, 1 - Math.abs(cycle - .42) * 7);
+        int tint = dragon ? 0x210b31 : 0x071410;
+        int rim = (int) (pressure * (145 + pulse * 69)) << 24 | tint;
+        int veil = (int) (pressure * (25 + pulse * 34)) << 24 | tint;
+        int edge = Math.max(6, h / 3);
+        g.fill(0, 0, w, h, veil);
+        g.fillGradient(0, 0, w, edge, rim, tint);
+        g.fillGradient(0, h - edge, w, h, tint, rim);
+    }
+
+    static void panel(GuiGraphics g, int x, int y, int right, int bottom, int accent) {
+        g.fill(x, y, right, bottom, 0xdd201922);
+        g.fill(x, y, right, y + 2, accent);
     }
 
     private static Component spotlight(MobVerse.Line line, double beat) {
@@ -222,42 +302,55 @@ final class LiveStage {
     }
 
     private static void drawRows(GuiGraphics g, Font f, List<MobVerse> verses, List<List<String>> rhymes, int active,
-                                 int beat, double phase, int x, int y, int width, float kick, Combo combo) {
+                                 int beat, double phase, int x, int y, int width, float kick, Combo combo,
+                                 String boss, int activeRound, int accents) {
         // The last cell is deliberately wider: it holds the rhyme the ball lands on.
         int pad = width * 21 / 100;
         int[] edges = {x, x + pad, x + 2 * pad, x + 3 * pad, x + width};
         int landing = beat % 4;
         int anchor = Math.max(0, active);
-        int totalRows = verses.size() * 8;
+        int rowsPerRound = verses.isEmpty() ? 4 : 8;
+        int totalRows = rhymes.size() * rowsPerRound;
         boolean moving = active >= 0 && active + 1 < totalRows && landing == 3;
         double scroll = moving ? phase * phase * (3 - 2 * phase) : 0;
         int anchorY = y + ROW_HEIGHT - (int) Math.round(ROW_HEIGHT * scroll);
         for (int r = Math.max(0, anchor - 1); r < Math.min(totalRows, anchor + 5); r++) {
-            int slot = r % 8;
-            int round = r / 8;
-            boolean mob = slot < 4;
+            int slot = r % rowsPerRound;
+            int round = r / rowsPerRound;
+            boolean mob = rowsPerRound == 8 && slot < 4;
+            int playerBar = slot % 4;
             boolean current = r == active;
             boolean done = r < active;
             int accent = mob ? ORANGE : GREEN;
             int top = anchorY + (r - anchor) * ROW_HEIGHT;
+            int targets = mob ? 0 : BossRhythm.targets(boss, round + 1);
             if (slot == 4) g.fill(x, top - 2, x + width - 2, top - 1, 0x8fa6ff82);
             for (int i = 0; i < 4; i++) {
                 int px = edges[i];
                 int right = edges[i + 1] - 2;
                 boolean rhyme = i == 3;
                 boolean hit = current && i == landing && phase < .38;
+                int targetBit = 1 << (4 * playerBar + i);
+                boolean target = (targets & targetBit) != 0;
+                boolean targetHit = round == activeRound && (accents & targetBit) != 0;
                 int rhymeColor = hit && !mob && rhyme ? ICE : accent;
                 int fill = rhyme ? (current ? rhymeColor : done ? 0xa43e373c : mob ? 0xc6de9478 : 0xd37fca88)
                         : hit ? 0xfff1e4c9 : current ? 0xd5313443 : done ? 0x871b202b : FROST;
+                if (target) fill = targetHit ? 0xff58d8ae : hit ? 0xffecd4ff
+                    : boss.equals("dragon") ? 0xffb98aea : 0xff88d8bd;
                 g.fill(px, top, right, top + 12, fill);
                 if (current) {
                     g.fill(px, top, right, top + 1, accent);
                     g.fill(px, top + 11, right, top + 12, accent);
                 }
                 String word = mob ? verses.get(round).lines().get(slot).cells().get(i)
-                    : rhyme ? rhymes.get(round).get(slot - 4) : "";
+                    : rhyme ? rhymes.get(round).get(playerBar) : "";
                 if (slot == 4 && i == 0 && active < r) word = "ТВОЙ ВХОД";
                 int fg = hit || rhyme && !done ? INK : done ? 0xffa4a8ba : current ? CREAM : mob ? MUTED : GREEN;
+                if (target) {
+                    word = boss.equals("dragon") ? "КРИСТАЛЛ" : "ВОЗВРАТ";
+                    fg = INK;
+                }
                 if (!word.isBlank()) {
                     String part = fit(f, word, right - px - 6);
                     int shake = current && i == landing ? (int) Math.round(Math.sin(phase * 51) * kick * 2) : 0;
@@ -482,7 +575,7 @@ final class LiveStage {
         badge(g, f, shown, cx - (f.width(shown) + 7) / 2, y, color);
     }
 
-    private static void centerTitle(GuiGraphics g, Font f, String value, int cx, int y, int maxWidth,
+    static void centerTitle(GuiGraphics g, Font f, String value, int cx, int y, int maxWidth,
                                     float desired, int color) {
         var component = Component.literal(value).withStyle(ChatFormatting.BOLD);
         int width = f.width(component);

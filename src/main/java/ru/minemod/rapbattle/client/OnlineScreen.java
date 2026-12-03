@@ -22,6 +22,9 @@ final class OnlineScreen extends TrackMenuScreen {
     private long epoch, previewUntil;
     private boolean consent, leaving, playing, replayDone;
     private final VerdictText verdict = new VerdictText();
+    private PunchPlayer punch;
+    private Button punchButton;
+    private String quote = "";
     private int scheduled = -1;
     private final Set<Integer> sent = new HashSet<>();
     private volatile long takeEpoch;
@@ -37,6 +40,27 @@ final class OnlineScreen extends TrackMenuScreen {
         this.replay = replay;
         this.parent = parent;
         if (replay != null) playback = new BattleReplayVoice(replay.waves());
+    }
+
+    void recordingSaved(java.nio.file.Path dir, UUID id) {
+        if (view.phase() != Phase.FINISHED) return;
+        java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                return OnlineArchive.open(dir, id);
+            } catch (java.io.IOException error) {
+                com.mojang.logging.LogUtils.getLogger().warn("Could not load Rap Battle duel highlight", error);
+                return null;
+            }
+        }).thenAccept(result -> minecraft.execute(() -> {
+            if (minecraft.screen == this && !leaving) preparePunch(result);
+        }));
+    }
+
+    private void preparePunch(OnlineArchive.Replay result) {
+        if (punch != null || result == null || result.entry().punchTurn() < 0) return;
+        quote = result.entry().quote();
+        punch = new PunchPlayer(() -> PunchClip.online(result));
+        rebuildWidgets();
     }
 
     static OnlineScreen replay(OnlineArchive.Replay replay, Screen parent) {
@@ -203,6 +227,7 @@ final class OnlineScreen extends TrackMenuScreen {
             button(x + half + 6, y + 78, half, "Выйти", this::onClose);
             preview();
         } else if (view.phase() == Phase.CLOSED || view.phase() == Phase.FINISHED || replayDone) {
+            punchButton = punch == null ? null : addRenderableWidget(punch.button(Math.min(142, width - 18)));
             button(
                     x,
                     height - 34,
@@ -278,7 +303,8 @@ final class OnlineScreen extends TrackMenuScreen {
             if (turn >= count) {
                 replayDone = true;
                 stopAudio();
-                rebuildWidgets();
+                if (replay.entry().punchTurn() >= 0) preparePunch(replay);
+                else rebuildWidgets();
             } else if (turn >= 0) playback.play(turn, (beat - 4 - turn * 16) * 60 / view.bpm());
             return;
         }
@@ -334,6 +360,7 @@ final class OnlineScreen extends TrackMenuScreen {
     @Override
     public void removed() {
         super.removed();
+        if (punch != null) punch.close();
         if (!leaving
                 && replay == null
                 && view.phase() != Phase.CLOSED
@@ -427,7 +454,12 @@ final class OnlineScreen extends TrackMenuScreen {
                     color);
             int boxWidth = Math.min(360, width - 24);
             int top = y - 16;
-            verdict.draw(g, font, view.message(), "", "", cx - boxWidth / 2, top, boxWidth, height - 42 - top);
+            int space = punchButton == null ? 0 : punchButton.getHeight() + 4;
+            int buttonY = verdict.draw(g, font, view.message(), quote, "", cx - boxWidth / 2, top, boxWidth, height - 42 - top, space);
+            if (punchButton != null) {
+                punchButton.setX(cx - punchButton.getWidth() / 2);
+                punchButton.setY(buttonY);
+            }
         }
     }
 

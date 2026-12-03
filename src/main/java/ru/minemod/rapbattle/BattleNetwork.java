@@ -17,7 +17,7 @@ import ru.minemod.rapbattle.client.BattleClient;
 
 public final class BattleNetwork {
     public static final int MAX_VERSE = 384;
-    private static final String VERSION = "11";
+    private static final String VERSION = "12";
     static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
         ResourceLocation.fromNamespaceAndPath(RapBattle.ID, "duel"), () -> VERSION, BattleNetwork::compatible, BattleNetwork::compatible);
 

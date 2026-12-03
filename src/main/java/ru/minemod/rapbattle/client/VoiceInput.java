@@ -200,21 +200,21 @@ public final class VoiceInput implements AutoCloseable {
             previewJob = null;
         }
         TakeResult fallback = t.acoustic(t.end);
-        if (recording && t.pcm != null) t.recorded = t.pcm.toByteArray();
+        if (t.pcm != null) t.recorded = t.pcm.toByteArray();
         if (closed || !t.transcribe || t.pcm == null || !t.meter.canTranscribe()) {
             if (trace != null) trace.info("Выход " + t.round + ": " + (!t.transcribe ? "распознавание выключено" : "недостаточно голоса для распознавания"));
             t.pcm = null;
             t.result.complete(fallback);
             return;
         }
-        byte[] pcm = t.pcm.toByteArray();
+        byte[] pcm = t.recorded;
         t.pcm = null;
         long start = System.nanoTime();
         if (trace != null) trace.info("Выход " + t.round + ": распознавание " + (t.local ? "whisper.cpp" : "API"));
         Future<?> job = recognizers.submit(() -> {
             try {
                 byte[] wav = wave(pcm);
-                String verse = clean(t.local ? local(wav, false, recording ? t.spans : null) : api(wav, recording ? t.spans : null));
+                String verse = clean(t.local ? local(wav, false, t.spans) : api(wav, t.spans));
                 if (t.result.complete(new TakeResult(verse, fallback.voice, fallback.rhythm, fallback.rhymeHits)) && trace != null)
                     trace.info("Выход " + t.round + ": распознан за " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
                         + " мс, символов " + verse.length());

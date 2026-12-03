@@ -5,22 +5,29 @@ public final class BossRhythm {
     // Bit zero is the first beat of the player's sixteen-beat turn.
     public static int targets(String boss, int round) {
         return switch (boss) {
-            case "dragon" -> switch (round) {
-                case 1 -> 0x2222;
-                case 2 -> 0x4242;
-                case 3 -> 0x2424;
-                case 4 -> 0x4141;
-                default -> 0x1248;
-            };
+            case "dragon" -> 1 << (round % 3 + 1) * 4;
             case "wither" -> 1 << (round == 1 || round == 3 ? 8 : 12);
             default -> 0;
         };
     }
 
-    public static boolean silent(String boss, int round, int beat) {
-        if (!"wither".equals(boss)) return false;
-        int back = Integer.numberOfTrailingZeros(targets(boss, round));
-        return beat < back && beat >= back - (round >= 3 ? 8 : 4);
+    public static int returnBeat(String boss, int round) {
+        return Integer.numberOfTrailingZeros(targets(boss, round));
+    }
+
+    public static int quietStart(String boss, int round) {
+        return returnBeat(boss, round) - ("wither".equals(boss) && round >= 3 ? 8 : 4);
+    }
+
+    public static double pressure(String boss, int round, double beat) {
+        if (targets(boss, round) == 0) return 0;
+        int start = quietStart(boss, round);
+        int back = returnBeat(boss, round);
+        return Math.max(0, Math.min(1, Math.min((beat - start) * 4, (back - beat) * 5)));
+    }
+
+    public static double gain(String boss, int round, double beat) {
+        return 1 - .86 * pressure(boss, round, beat);
     }
 
     public static int bonus(String boss, int round, int accents) {
