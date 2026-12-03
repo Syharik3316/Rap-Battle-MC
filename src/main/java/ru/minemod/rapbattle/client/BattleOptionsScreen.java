@@ -81,7 +81,7 @@ final class BattleOptionsScreen extends Screen {
         try {
             var options = new RapSettings.BattleOptions(freestyle, recording, choices[0], choices[1], choices[2]);
             RapSettings.saveBattleOptions(options);
-            if (minecraft.getConnection() != null) BattleNetwork.preferences(options);
+            if (minecraft.getConnection() != null && BattleNetwork.present(minecraft.getConnection().getConnection())) BattleNetwork.preferences(options);
             onClose();
         } catch (IOException error) {
             status = "Не удалось записать настройки.";

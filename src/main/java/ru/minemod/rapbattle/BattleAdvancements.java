@@ -18,7 +18,7 @@ final class BattleAdvancements {
         boolean wither = type == EntityType.WITHER;
         if (dragon) award(player, "dragon");
         if (wither) award(player, "wither");
-        if (wins >= (dragon || wither ? 1 : BattleMastery.tier(type) + 2)) award(player, "mastery");
+        if (wins >= BattleMastery.goal(type)) award(player, "mastery");
     }
 
     static void restore(ServerPlayer player) {

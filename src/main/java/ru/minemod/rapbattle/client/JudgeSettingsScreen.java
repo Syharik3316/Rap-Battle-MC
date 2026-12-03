@@ -34,6 +34,7 @@ public final class JudgeSettingsScreen extends Screen {
     private record Draft(String endpoint, String model, String keyEnv, String key) {}
 
     private final Screen parent;
+    private final boolean serverAdmin;
     private final EnumMap<Connection, Draft> drafts = new EnumMap<>(Connection.class);
     private Mode mode;
     private Criticism criticism;
@@ -51,7 +52,7 @@ public final class JudgeSettingsScreen extends Screen {
 
     public static void register() {
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory.class,
-            () -> new ConfigScreenHandler.ConfigScreenFactory(JudgeSettingsScreen::new));
+            () -> new ConfigScreenHandler.ConfigScreenFactory(parent -> new JudgeSettingsScreen(parent)));
     }
 
     @SubscribeEvent
@@ -63,14 +64,19 @@ public final class JudgeSettingsScreen extends Screen {
     }
 
     private JudgeSettingsScreen(Screen parent) {
-        super(Component.literal("Rap Battle · Судья"));
+        this(parent,null);
+    }
+
+    JudgeSettingsScreen(Screen parent, JudgeProfile serverProfile) {
+        super(Component.literal(serverProfile == null ? "Rap Battle · Судья" : "Rap Battle · Судья сервера"));
+        serverAdmin = serverProfile != null;
         this.parent = parent;
-        JudgeProfile settings = RapSettings.judgeProfile();
+        JudgeProfile settings = serverAdmin ? serverProfile : RapSettings.judgeProfile();
         mode = settings.mode();
         criticism = settings.criticism();
         connection = settings.connection();
         drafts.put(connection, new Draft(settings.endpoint(), settings.model(), settings.keyEnv(),
-            RapSettings.savedJudgeKey(settings)));
+            serverAdmin ? "" : RapSettings.savedJudgeKey(settings)));
     }
 
     @Override protected void init() {
@@ -123,9 +129,14 @@ public final class JudgeSettingsScreen extends Screen {
             .bounds(left + third + 4, top + 182, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Назад"), button -> onClose())
             .bounds(left + 2 * (third + 4), top + 182, third, 20).build());
+        var commands = minecraft.getConnection() == null ? null : minecraft.getConnection().getCommands().getRoot().getChild("rapbattle");
+        boolean canAdmin = !serverAdmin && commands != null && commands.getChild("judge") != null;
+        int musicWidth = canAdmin ? third : half;
         addRenderableWidget(Button.builder(Component.literal("Музыка и записи"), button ->
-            minecraft.setScreen(new BattleOptionsScreen(this)))
-            .bounds(left, top + 209, half, 20).build());
+            minecraft.setScreen(new BattleOptionsScreen(this))).bounds(left, top + 209, musicWidth, 20).build());
+        if (canAdmin) addRenderableWidget(Button.builder(Component.literal("Судья сервера"), button ->
+            minecraft.getConnection().sendCommand("rapbattle judge")).bounds(left+third+4, top+209, third, 20).build());
+        int resetX = canAdmin ? left+2*(third+4) : left+half+8;
         var reset = addRenderableWidget(Button.builder(Component.literal("Сброс побед над мобами…"), button ->
             minecraft.setScreen(new ConfirmScreen(confirmed -> {
                 if (confirmed && minecraft.player != null) BattleNetwork.resetMastery();
@@ -133,8 +144,9 @@ public final class JudgeSettingsScreen extends Screen {
             }, Component.literal("Сбросить победы над всеми мобами?"),
                 Component.literal("Твои счётчики в этом мире вернутся к 0. С мобами снова придётся баттлиться. Достижения и записи сохранятся."),
                 Component.literal("Сбросить победы"), Component.literal("Отмена"))))
-            .bounds(left + half + 8, top + 209, panelWidth - half - 8, 20).build());
-        reset.active = minecraft.player != null;
+            .bounds(resetX, top + 209, left + panelWidth - resetX, 20).build());
+        reset.active = minecraft.player != null && minecraft.getConnection() != null
+            && BattleNetwork.present(minecraft.getConnection().getConnection());
         if (!reset.active) reset.setTooltip(Tooltip.create(Component.literal("Открой настройки внутри мира.")));
     }
 
@@ -172,6 +184,10 @@ public final class JudgeSettingsScreen extends Screen {
         Draft draft = readDraft();
         try {
             var profile = profile(draft);
+            if (serverAdmin) {
+                ru.minemod.rapbattle.OnlineNetwork.toServer(new ru.minemod.rapbattle.OnlineNetwork.AdminEdit(profile, draft.key().strip(), false));
+                return;
+            }
             RapSettings.saveJudge(profile, draft.key().strip());
             onClose();
         } catch (IllegalArgumentException invalid) {
@@ -202,6 +218,11 @@ public final class JudgeSettingsScreen extends Screen {
             error = invalid.getMessage();
             return;
         }
+        if (serverAdmin) {
+            error = "Сервер проверяет подключение…";
+            ru.minemod.rapbattle.OnlineNetwork.toServer(new ru.minemod.rapbattle.OnlineNetwork.AdminEdit(profile,draft.key().strip(),true));
+            return;
+        }
         button.active = false;
         error = "Подключаемся к модели…";
         BattleJudge.testConnection(profile, draft.key().strip()).thenAccept(result -> minecraft.execute(() -> {
@@ -213,6 +234,8 @@ public final class JudgeSettingsScreen extends Screen {
     @Override public void onClose() {
         minecraft.setScreen(parent);
     }
+
+    void serverNotice(String message) { error = message; }
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         renderBackground(graphics);
@@ -227,9 +250,9 @@ public final class JudgeSettingsScreen extends Screen {
         label(graphics, "URL обработчика", left, top + 67, 0xffe6edf7);
         label(graphics, "Имя модели", left, top + 101, 0xffe6edf7);
         label(graphics, "Переменная окружения", keyEnv.getX(), top + 101, 0xffe6edf7);
-        label(graphics, "API-ключ · сохраняется на этом компьютере", left, top + 135, 0xffe6edf7);
+        label(graphics, serverAdmin ? "Новый ключ · пусто для сохранения прежнего" : "API-ключ · сохраняется на этом компьютере", left, top + 135, 0xffe6edf7);
         boolean remote = minecraft.getConnection() != null && !minecraft.hasSingleplayerServer();
-        String hint = remote ? "Для сетевого баттла судью настраивает сервер."
+        String hint = serverAdmin ? "Общие настройки для всех дуэлей сервера." : remote ? "Серверный судья: /rapbattle judge (оператор)."
             : "Настройки применятся в следующем баттле.";
         label(graphics, error.isEmpty() ? hint : error, left, top + 168,
             error.startsWith("Модель ответила") ? 0xffa6ff82 : error.isEmpty() ? 0xffbfcbdd : 0xffff958f);

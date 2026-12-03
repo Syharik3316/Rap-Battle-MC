@@ -1,5 +1,7 @@
 package ru.minemod.rapbattle.client;
 
+import ru.minemod.rapbattle.audio.RhymeTiming;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;

@@ -1,0 +1,23 @@
+{
+  "parent": "rapbattle:online_win",
+  "display": {
+    "icon": {
+      "item": "minecraft:netherite_ingot"
+    },
+    "title": {
+      "text": "Пятый раунд за мной"
+    },
+    "description": {
+      "text": "Выиграй пятираундовую дуэль игроков."
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "battle": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

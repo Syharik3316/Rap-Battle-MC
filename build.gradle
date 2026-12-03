@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.minemod.rapbattle'
-version = '1.6.0'
+version = '2.0.0'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 minecraft {
@@ -26,11 +26,41 @@ processResources {
 }
 
 jar {
+    destinationDirectory = layout.buildDirectory.dir('intermediates')
     manifest.attributes('MixinConfigs': 'rapbattle.mixins.json')
     finalizedBy('reobfJar')
 }
 
-['client.VoiceMeterTest', 'client.VoiceInputTest', 'client.MobVerseTest', 'RhymeDeckTest', 'JudgeTest'].each { testClass ->
+def musicProfile = layout.buildDirectory.dir('music-profile').get().asFile
+def musicPack = providers.gradleProperty('beatPack').map { file(it) }
+        .getOrElse(new File(musicProfile, 'resourcepacks/FIDEOLAB-RapBattle.zip'))
+def prepareMusic = tasks.register('prepareMusic', Exec) {
+    inputs.file('tools/install_fideolab.py')
+    outputs.file(musicPack)
+    onlyIf { !providers.gradleProperty('beatPack').isPresent() }
+    commandLine 'python', 'tools/install_fideolab.py', musicProfile
+}
+def clientJar = tasks.register('clientJar', Jar) {
+    dependsOn 'reobfJar', prepareMusic
+    archiveBaseName = 'rapbattle-client'
+    from({ zipTree(tasks.jar.archiveFile.get().asFile) }) { exclude 'META-INF/MANIFEST.MF' }
+    from({ zipTree(musicPack) }) { include 'assets/rapbattle/**' }
+    manifest.attributes('MixinConfigs': 'rapbattle.mixins.json')
+}
+def serverJar = tasks.register('serverJar', Jar) {
+    dependsOn 'reobfJar'
+    archiveBaseName = 'rapbattle-server'
+    from({ zipTree(tasks.jar.archiveFile.get().asFile) }) {
+        exclude 'META-INF/MANIFEST.MF', 'rapbattle.mixins.json'
+        exclude 'ru/minemod/rapbattle/client/**'
+        exclude 'ru/minemod/rapbattle/mixin/ClientLevelMixin*', 'ru/minemod/rapbattle/mixin/GameRendererMixin*'
+    }
+    from('src/server/resources')
+    manifest.attributes('MixinConfigs': 'rapbattle.mixins.json')
+}
+assemble.dependsOn(clientJar, serverJar)
+
+['client.VoiceMeterTest', 'client.VoiceInputTest', 'client.MobVerseTest', 'RhymeDeckTest', 'JudgeTest', 'OnlineDuelTest'].each { testClass ->
     def verify = tasks.register("run${testClass.tokenize('.').last()}", JavaExec) {
         dependsOn testClasses
         classpath = sourceSets.test.runtimeClasspath

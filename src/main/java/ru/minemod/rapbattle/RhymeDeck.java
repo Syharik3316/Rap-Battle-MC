@@ -64,6 +64,18 @@ final class RhymeDeck {
         return cuesFor(bars, Set.of(), Set.of(), random, new HashSet<>(), unavailable);
     }
 
+    static List<String> onlineCues(int turns, Random random) {
+        List<String> families = new ArrayList<>(FAMILIES);
+        Collections.shuffle(families, random);
+        var result = new ArrayList<String>(turns * 4);
+        for (int i = 0; i < turns * 2; i++) {
+            var words = new ArrayList<>(List.of(families.get(i).split(" ")));
+            Collections.shuffle(words, random);
+            result.addAll(words.subList(0, 2));
+        }
+        return List.copyOf(result);
+    }
+
     private static Plan cuesFor(List<VerseBook.Bar> bars, Set<String> previous, Set<String> older, Random random,
                                 Set<String> history, Set<String> unavailable) {
         unavailable.addAll(previous);

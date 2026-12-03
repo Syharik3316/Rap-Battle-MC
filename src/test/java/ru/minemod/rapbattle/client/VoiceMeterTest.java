@@ -1,8 +1,11 @@
 package ru.minemod.rapbattle.client;
 
+import ru.minemod.rapbattle.audio.VoiceMeter;
+import ru.minemod.rapbattle.audio.RhymeTiming;
+
 import java.util.Random;
 
-/** Run with java ru.minemod.rapbattle.client.VoiceMeterTest. Uses generated PCM only. */
+/** Run with java ru.minemod.rapbattle.audio.VoiceMeterTest. Uses generated PCM only. */
 public final class VoiceMeterTest {
     private static final long START = 2_000_000_000L;
     private static final int FRAMES = 400;

@@ -51,7 +51,7 @@ public final class BattleClient {
 
     @SubscribeEvent
     public static void onLogin(ClientPlayerNetworkEvent.LoggingIn event) {
-        BattleNetwork.preferences(RapSettings.battleOptions());
+        if (BattleNetwork.present(event.getConnection())) BattleNetwork.preferences(RapSettings.battleOptions());
     }
 
     @SubscribeEvent

@@ -39,6 +39,8 @@ final class BattleArchiveScreen extends Screen {
             }));
         }
         clearWidgets();
+        addRenderableWidget(Button.builder(Component.literal("Дуэли →"), b -> minecraft.setScreen(new OnlineArchiveScreen(this)))
+            .bounds(width - 76, 3, 70, 18).build());
         int panel = Math.min(410, width - 20);
         int x = (width - panel) / 2;
         int rows = Math.max(1, (height - 66) / 23);

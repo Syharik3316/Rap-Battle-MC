@@ -17,9 +17,18 @@ import ru.minemod.rapbattle.client.BattleClient;
 
 public final class BattleNetwork {
     public static final int MAX_VERSE = 384;
-    private static final String VERSION = "8";
-    private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-        ResourceLocation.fromNamespaceAndPath(RapBattle.ID, "duel"), () -> VERSION, VERSION::equals, VERSION::equals);
+    private static final String VERSION = "9";
+    static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
+        ResourceLocation.fromNamespaceAndPath(RapBattle.ID, "duel"), () -> VERSION, BattleNetwork::compatible, BattleNetwork::compatible);
+
+    static boolean compatible(String remote) {
+        return VERSION.equals(remote) || NetworkRegistry.ABSENT.version().equals(remote)
+            || NetworkRegistry.ACCEPTVANILLA.equals(remote);
+    }
+
+    public static boolean present(net.minecraft.network.Connection connection) {
+        return connection != null && (connection.isMemoryConnection() || CHANNEL.isRemotePresent(connection));
+    }
 
     public record State(UUID battleId, String phase, int mobEntityId, String mobName,
                         int tier, int wins, List<String> prompts, List<String> mobVerses, List<List<String>> playerRhymes, String reason,
@@ -171,13 +180,15 @@ public final class BattleNetwork {
     }
 
     static void freeze(ServerPlayer player, boolean frozen) {
+        if (!present(player.connection.connection)) return;
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new Freeze(player.level().dimension().location(), frozen));
     }
 
     static void thought(Mob mob, String text) {
-        var target = new PacketDistributor.TargetPoint(mob.getX(), mob.getY(), mob.getZ(), 28, mob.level().dimension());
-        CHANNEL.send(PacketDistributor.NEAR.with(() -> target), new Thought(mob.level().dimension().location(),
-            mob.getId(), mob.getX(), mob.getY(1) + .25, mob.getZ(), text));
+        var thought = new Thought(mob.level().dimension().location(), mob.getId(), mob.getX(), mob.getY(1) + .25, mob.getZ(), text);
+        for (var player : ((ServerLevel) mob.level()).players())
+            if (player.distanceToSqr(mob) < 28 * 28 && present(player.connection.connection))
+                CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), thought);
     }
 
     public static void submit(UUID battleId, List<Take> takes) {

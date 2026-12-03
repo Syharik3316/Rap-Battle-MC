@@ -1,15 +1,27 @@
-package ru.minemod.rapbattle.client;
+package ru.minemod.rapbattle.audio;
 
 import ru.minemod.rapbattle.BattleTimeline;
 
 /** Analyses 20 ms frames of signed, mono 16 kHz PCM. All times use the same clock as the beat. */
-final class VoiceMeter {
-    static final int RATE = 16000;
-    static final int FRAME = RATE / 50;
-    static final long FRAME_NS = 20_000_000L;
-    static final int LEVELS = 48;
-    record Score(int voice, int rhythm) {
-        int cold() { return BattleTimeline.cold(voice, rhythm); }
+public final class VoiceMeter {
+    public static ru.minemod.rapbattle.BattleNetwork.Take assess(byte[] pcm, int bpm, String words) {
+        long end = pcm.length * 1_000_000_000L / (RATE * 2L);
+        var meter = new VoiceMeter(0, end, bpm);
+        short[] frame = new short[FRAME];
+        for (int offset = 0; offset < pcm.length; offset += FRAME * 2) {
+            int count = Math.min(FRAME, (pcm.length - offset) / 2);
+            for (int i = 0; i < count; i++) frame[i] = (short) ((pcm[offset + i*2] & 255) | pcm[offset + i*2 + 1] << 8);
+            meter.frame(frame, 0, count, offset * 1_000_000_000L / (RATE * 2L));
+        }
+        var score = meter.score(end);
+        return new ru.minemod.rapbattle.BattleNetwork.Take(score.voice() == 0 ? "" : words, score.voice(), score.rhythm(), meter.rhymes(end).hits());
+    }
+    public static final int RATE = 16000;
+    public static final int FRAME = RATE / 50;
+    public static final long FRAME_NS = 20_000_000L;
+    public static final int LEVELS = 48;
+    public record Score(int voice, int rhythm) {
+        public int cold() { return BattleTimeline.cold(voice, rhythm); }
     }
 
     private final long start;
@@ -26,14 +38,14 @@ final class VoiceMeter {
     private double slowRms;
     private double precedingRms;
 
-    VoiceMeter(long start, long end, int bpm) {
+    public VoiceMeter(long start, long end, int bpm) {
         this.start = start;
         this.end = Math.max(start + 1, end);
         eighth = 30_000_000_000.0 / Math.max(1, bpm);
         rhymeTiming = new RhymeTiming(start, bpm);
     }
 
-    void frame(short[] samples, int from, int count, long time) {
+    public void frame(short[] samples, int from, int count, long time) {
         if (count < 2) return;
         double mean = 0;
         for (int i = from; i < from + count; i++) mean += samples[i];
@@ -90,7 +102,7 @@ final class VoiceMeter {
         return false;
     }
 
-    Score score(long now) {
+    public Score score(long now) {
         double seconds = Math.max(0.02, (Math.min(end, now) - start) / 1e9);
         int presence = (int) Math.round(100 * Math.min(1, activeSeconds / (seconds * 0.58)));
         double expectedAccents = Math.max(2, seconds * 1e9 / (eighth * 3));
@@ -98,11 +110,11 @@ final class VoiceMeter {
         return new Score(presence, (int) Math.round(100 * timing));
     }
 
-    boolean canTranscribe() { return activeSeconds >= 0.25 && accents >= 2; }
+    public boolean canTranscribe() { return activeSeconds >= 0.25 && accents >= 2; }
 
-    RhymeTiming.Marks rhymes(long now) { return rhymeTiming.marks(now); }
+    public RhymeTiming.Marks rhymes(long now) { return rhymeTiming.marks(now); }
 
-    float[] levels(long now) {
+    public float[] levels(long now) {
         float[] result = new float[LEVELS];
         long last = Math.floorDiv(Math.min(end, now) - start, FRAME_NS);
         for (int i = 0; i < result.length; i++) {

@@ -34,6 +34,9 @@ import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 public final class BattleManager {
+    @SubscribeEvent public static void commands(net.minecraftforge.event.RegisterCommandsEvent event) {
+        ServerRecordings.commands(event.getDispatcher());
+    }
     // Access these maps exclusively on the logical server thread.
     private static final Map<UUID, Duel> PLAYERS = new HashMap<>();
     private static final Map<UUID, Duel> MOBS = new HashMap<>();
@@ -80,7 +83,7 @@ public final class BattleManager {
             start = player.position();
             this.tier = tier;
             boss = BossBattle.of(mob);
-            goal = boss == null ? tier + 2 : 1;
+            goal = BattleMastery.goal(mob.getType());
             this.wins = Math.min(goal, wins);
             var options = RapSettings.battleOptions();
             var preference = PREFERENCES.get(player.getUUID());
@@ -127,6 +130,13 @@ public final class BattleManager {
 
     public static boolean frozen(ServerLevel level) { return reviewing(level.getServer()) || STAGES.containsKey(level); }
 
+    static boolean performing(ServerPlayer player) { return PLAYERS.containsKey(player.getUUID()); }
+
+    static boolean shielded(Entity entity) {
+        return entity instanceof ServerPlayer player && RapBattle.online(player.server)
+            && (performing(player) || OnlineDuels.onStage(player));
+    }
+
     public static boolean reviewing(MinecraftServer server) {
         return server != null && server == reviewServer;
     }
@@ -151,7 +161,8 @@ public final class BattleManager {
     }
 
     private static boolean encounter(Entity attacker, Entity target) {
-        if (target.level().isClientSide) return false;
+        if (!(target.level() instanceof ServerLevel world) || !RapBattle.enabled(world.getServer())) return false;
+        if (shielded(target) || shielded(attacker)) return true;
         if (target.level() instanceof ServerLevel level && frozen(level)) return true;
         if (protectedEntity(target) || protectedEntity(attacker)) return true;
         ServerPlayer player;
@@ -167,10 +178,11 @@ public final class BattleManager {
         }
         boolean grace = GRACE.containsKey(player.getUUID())
             || (target instanceof ServerPlayer victim && GRACE.containsKey(victim.getUUID()));
-        if (mob == null || !mob.isAlive() || !player.isAlive() || player.isSpectator() || player instanceof FakePlayer) return grace;
+        if (mob == null || !mob.isAlive() || !player.isAlive() || player.isSpectator() || player instanceof FakePlayer
+                || !BattleNetwork.present(player.connection.connection)) return grace;
         int tier = BattleMastery.tier(mob);
         int wins = BattleMastery.wins(player, mob);
-        if (wins >= (BossBattle.of(mob) == null ? tier + 2 : 1)) {
+        if (wins >= BattleMastery.goal(mob.getType())) {
             if (attacker == player) {
                 scare(player, mob);
                 defeat(player, mob);
@@ -181,8 +193,9 @@ public final class BattleManager {
         if (grace) return true;
         Duel duel = new Duel(player, mob, tier, wins);
         PLAYERS.put(player.getUUID(), duel);
+        if (RapBattle.online(player.server)) OnlineDuels.clearTargets(player);
         MOBS.put(mob.getUUID(), duel);
-        STAGES.put(duel.level, duel);
+        if (!RapBattle.online(player.server)) STAGES.put(duel.level, duel);
         mob.lookAt(EntityAnchorArgument.Anchor.EYES, player.getEyePosition());
         mob.setYBodyRot(mob.getYRot());
         mob.setYHeadRot(mob.getYRot());
@@ -197,7 +210,7 @@ public final class BattleManager {
         mob.getNavigation().stop();
         mob.setDeltaMovement(Vec3.ZERO);
         BattleNetwork.thought(mob, MobThoughts.text(mob, "battle"));
-        BattleNetwork.freeze(duel.level, true);
+        if (!RapBattle.online(player.server)) BattleNetwork.freeze(duel.level, true);
         duel.send("live", "", "");
         BattleAdvancements.award(player, "root");
         return true;
@@ -205,11 +218,14 @@ public final class BattleManager {
 
     @SubscribeEvent
     public static void onMelee(AttackEntityEvent event) {
+        if (event.getEntity() instanceof ServerPlayer first && event.getTarget() instanceof ServerPlayer second
+                && OnlineDuels.strike(first, second)) { event.setCanceled(true); return; }
         if (encounter(event.getEntity(), event.getTarget())) event.setCanceled(true);
     }
 
     @SubscribeEvent
     public static void onDamage(LivingAttackEvent event) {
+        if (shielded(event.getEntity())) { event.setCanceled(true); return; }
         if (event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return;
         if (encounter(event.getSource().getEntity(), event.getEntity())) event.setCanceled(true);
     }
@@ -352,7 +368,7 @@ public final class BattleManager {
         if (event.phase != TickEvent.Phase.END) return;
         int now = event.getServer().getTickCount();
         BattleWorldEffects.tick(now);
-        MobThoughts.tick(event.getServer(), now);
+        if (RapBattle.enabled(event.getServer())) MobThoughts.tick(event.getServer(), now);
         GRACE.values().removeIf(grace -> grace.until <= now);
         if (PLAYERS.isEmpty()) return;
         for (Duel duel : List.copyOf(PLAYERS.values())) {
@@ -397,7 +413,8 @@ public final class BattleManager {
 
     @SubscribeEvent
     public static void onJoin(PlayerEvent.PlayerLoggedInEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
+        if (event.getEntity() instanceof ServerPlayer player && RapBattle.enabled(player.server)
+                && BattleNetwork.present(player.connection.connection)) {
             BattleNetwork.freeze(player, frozen(player.serverLevel()));
             BattleAdvancements.restore(player);
         }

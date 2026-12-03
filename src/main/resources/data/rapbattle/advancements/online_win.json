@@ -1,0 +1,23 @@
+{
+  "parent": "rapbattle:online_stage",
+  "display": {
+    "icon": {
+      "item": "minecraft:music_disc_pigstep"
+    },
+    "title": {
+      "text": "Микрофон мой"
+    },
+    "description": {
+      "text": "Выиграй голосовую дуэль у другого игрока."
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": false,
+    "hidden": false
+  },
+  "criteria": {
+    "battle": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

@@ -28,6 +28,12 @@ public final class RapSettings {
             judge.endpoint=http://127.0.0.1:11434/v1/chat/completions
             judge.model=qwen2.5:3b
             judge.keyEnv=RAPBATTLE_JUDGE_KEY
+            mastery.tier1=3
+            mastery.tier2=4
+            mastery.tier3=5
+            online.maxRounds=5
+            online.inviteSeconds=30
+            online.lobbySeconds=120
 
             # Расшифровка: off, local (whisper.cpp) или api. Ритм оценивается во всех режимах.
             voice.mode=off
@@ -74,6 +80,18 @@ public final class RapSettings {
 
     public static String get(String key, String fallback) {
         return values.getProperty(key, fallback).strip();
+    }
+
+    static int limit(String key, int fallback, int min, int max) {
+        try { return Math.max(min, Math.min(max, Integer.parseInt(get(key, Integer.toString(fallback))))); }
+        catch (NumberFormatException ignored) { return fallback; }
+    }
+
+    static synchronized void saveLimit(String name, int value) throws IOException {
+        var edited = new Properties();
+        edited.putAll(values);
+        edited.setProperty(name, Integer.toString(value));
+        write(edited);
     }
 
     public record BattleOptions(boolean freestyle, boolean recording, String easy, String medium, String hard) {

@@ -16,6 +16,12 @@ final class BattleMastery {
         return tier(mob.getType());
     }
 
+    static int goal(EntityType<?> type) {
+        if (type == EntityType.ENDER_DRAGON || type == EntityType.WITHER) return 1;
+        int tier = tier(type);
+        return RapSettings.limit("mastery.tier" + tier, tier + 2, 1, 100);
+    }
+
     static int tier(EntityType<?> type) {
         if (type == EntityType.ENDER_DRAGON || type == EntityType.WITHER || type == EntityType.WARDEN
                 || type == EntityType.ELDER_GUARDIAN || type == EntityType.RAVAGER

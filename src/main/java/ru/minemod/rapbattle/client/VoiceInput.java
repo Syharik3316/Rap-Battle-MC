@@ -1,5 +1,8 @@
 package ru.minemod.rapbattle.client;
 
+import ru.minemod.rapbattle.audio.VoiceMeter;
+import ru.minemod.rapbattle.audio.RhymeTiming;
+
 import com.google.gson.JsonParser;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -31,6 +34,10 @@ import javax.sound.sampled.TargetDataLine;
 import ru.minemod.rapbattle.RapSettings;
 
 public final class VoiceInput implements AutoCloseable {
+    interface Monitor { void samples(long start, int byteOffset, byte[] pcm); }
+    private final Monitor monitor;
+    public VoiceInput() { this(null); }
+    VoiceInput(Monitor monitor) { this.monitor = monitor; }
     private final boolean recording = RapSettings.battleOptions().recording();
     private static final AudioFormat FORMAT = new AudioFormat(VoiceMeter.RATE, 16, 1, true, false);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
@@ -301,6 +308,15 @@ public final class VoiceInput implements AutoCloseable {
                             }
                         }
                         t.meter.frame(mono, from, to - from, begin + from * 1_000_000_000L / VoiceMeter.RATE);
+                        if (monitor != null && to > from) {
+                            byte[] frame = new byte[(to - from) * 2];
+                            for (int i = from; i < to; i++) {
+                                frame[(i - from) * 2] = (byte) mono[i];
+                                frame[(i - from) * 2 + 1] = (byte) (mono[i] >> 8);
+                            }
+                            long sample = Math.round((begin - t.start) * (VoiceMeter.RATE / 1e9)) + from;
+                            monitor.samples(t.start, (int) Math.max(0, sample) * 2, frame);
+                        }
                         preview(t, end);
                     }
                     if (end >= t.end) endTake();
