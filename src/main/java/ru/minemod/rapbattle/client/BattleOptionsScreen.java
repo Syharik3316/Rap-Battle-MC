@@ -1,8 +1,6 @@
 package ru.minemod.rapbattle.client;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
@@ -12,15 +10,11 @@ import ru.minemod.rapbattle.BattleTimeline;
 import ru.minemod.rapbattle.BattleNetwork;
 import ru.minemod.rapbattle.RapSettings;
 
-final class BattleOptionsScreen extends Screen {
-    private static final String[] TIERS = {"Лёгкая", "Средняя", "Сложная"};
-    private static final BattleRecord.Track AUTO = new BattleRecord.Track("", "", "", 0);
+final class BattleOptionsScreen extends TrackMenuScreen {
     private final Screen parent;
     private final String[] choices = new String[3];
     private boolean freestyle;
     private boolean recording;
-    private BattleRecord preview;
-    private long previewUntil;
     private String status = "";
     private int top;
 
@@ -33,33 +27,28 @@ final class BattleOptionsScreen extends Screen {
         for (int i = 0; i < choices.length; i++) choices[i] = saved.track(i + 1);
     }
 
-    @Override protected void init() {
+    @Override protected void initPanel() {
         top = Math.max(4, (height - 186) / 2);
         int panel = Math.min(406, width - 18);
         int x = (width - panel) / 2;
-        var music = BattleRecord.catalog();
         for (int i = 0; i < 3; i++) {
             int tier = i;
             int y = top + 36 + i * 31;
-            var tracks = new ArrayList<BattleRecord.Track>(List.of(AUTO));
-            for (var beat : BattleTimeline.tracks(tier + 1)) {
-                music.stream().filter(track -> track.id().equals(beat.id())).findFirst().ifPresent(tracks::add);
-            }
-            var choice = tracks.stream().filter(track -> track.id().equals(choices[tier])).findFirst().orElse(AUTO);
-            var cycle = addRenderableWidget(CycleButton.<BattleRecord.Track>builder(track -> Component.literal(track == AUTO
-                ? "Автовыбор" : font.plainSubstrByWidth(track.label(), panel - 89)))
-                .withValues(tracks).withInitialValue(choice).displayOnlyValue()
-                .create(x, y, panel - 70, 18, Component.literal(TIERS[tier]), (button, value) -> choices[tier] = value.id()));
-            var sample = addRenderableWidget(Button.builder(Component.literal("Послушать"), button -> {
-                BattleRecord.Track track = cycle.getValue();
-                if (track == AUTO) track = tracks.get(1 + java.util.concurrent.ThreadLocalRandom.current().nextInt(tracks.size() - 1));
-                stopPreview();
-                preview = new BattleRecord(track.id(), track.bpm());
-                preview.start();
-                previewUntil = System.nanoTime() + 14_000_000_000L;
-                status = track.label();
-            }).bounds(x + panel - 66, y, 66, 18).build());
-            sample.active = tracks.size() > 1;
+            String id = choices[tier];
+            String label = "Каталог · " + trackLabel(id);
+            addRenderableWidget(Button.builder(Component.literal(font.plainSubstrByWidth(label, panel - 126)),
+                b -> openCatalogue(tier + 1, id)).bounds(x, y, panel - 116, 18).build());
+            addRenderableWidget(Button.builder(Component.literal("Слушать"), b -> {
+                var tracks = BattleTimeline.tracks(tier + 1);
+                var beat = tracks.stream().filter(t -> t.id().equals(id)).findFirst().orElseGet(
+                    () -> tracks.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(tracks.size())));
+                playSample(beat.id(), beat.bpm());
+                status = trackLabel(beat.id());
+            }).bounds(x + panel - 112, y, 62, 18).build());
+            addRenderableWidget(Button.builder(Component.literal("Авто"), b -> {
+                selectTrack(tier + 1, "");
+                rebuildWidgets();
+            }).bounds(x + panel - 46, y, 46, 18).build()).active = !id.isEmpty();
         }
         int half = (panel - 6) / 2;
         addRenderableWidget(CycleButton.<Boolean>builder(value -> Component.literal(value ? "Полный фристайл" : "Со словами"))
@@ -88,24 +77,21 @@ final class BattleOptionsScreen extends Screen {
         }
     }
 
-    private void stopPreview() {
-        if (preview != null) preview.stop();
-        preview = null;
+    @Override protected void selectTrack(int tier, String id) {
+        stopSample();
+        choices[tier - 1] = id;
+        status = trackLabel(id);
     }
 
-    @Override public void tick() {
-        if (preview != null && System.nanoTime() >= previewUntil) stopPreview();
+    @Override public void onClose() {
+        if (!backFromCatalogue()) minecraft.setScreen(parent);
     }
 
-    @Override public void removed() { stopPreview(); }
-    @Override public void onClose() { minecraft.setScreen(parent); }
-
-    @Override public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
+    @Override protected void renderPanel(GuiGraphics g, int mouseX, int mouseY, float delta) {
         renderBackground(g);
         g.drawCenteredString(font, title, width / 2, top + 5, 0xffffe39a);
         int x = (width - Math.min(406, width - 18)) / 2;
-        for (int i = 0; i < 3; i++) g.drawString(font, TIERS[i], x, top + 25 + i * 31, 0xffdcecf2);
+        for (int i = 0; i < 3; i++) g.drawString(font, TIERS.get(i), x, top + 25 + i * 31, 0xffdcecf2);
         g.drawCenteredString(font, font.plainSubstrByWidth(status, width - 20), width / 2, top + 147, 0xffa5ddf6);
-        super.render(g, mouseX, mouseY, delta);
     }
 }

@@ -11,7 +11,7 @@ import ru.minemod.rapbattle.*;
 
 import java.util.*;
 
-final class OnlineScreen extends Screen {
+final class OnlineScreen extends TrackMenuScreen {
     private View view;
     private final Screen parent;
     private final OnlineArchive.Replay replay;
@@ -69,6 +69,10 @@ final class OnlineScreen extends Screen {
         if (leaving) return;
         if (next.phase() == Phase.LIVE && (!consent || view.phase() != Phase.LOBBY)) return;
         if (next.phase() == Phase.LOBBY && next.revision() != view.revision()) consent = false;
+        if (browsing()) {
+            if (next.phase() != Phase.LOBBY || next.options().tier() != view.options().tier()) dismissCatalogue();
+            else updateSelectedTrack(next.options().track());
+        }
         if (next.phase() == Phase.LIVE
                 || next.phase() == Phase.JUDGING
                 || next.phase() == Phase.FINISHED
@@ -103,7 +107,7 @@ final class OnlineScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    protected void initPanel() {
         int w = Math.min(340, width - 18),
                 x = (width - w) / 2,
                 half = (w - 6) / 2,
@@ -149,20 +153,14 @@ final class OnlineScreen extends Screen {
             button(
                     x,
                     y + 23,
-                    w,
-                    "Бит · " + trackLabel(o.track()),
+                    w - 56,
+                    "Каталог · " + trackLabel(o.track()),
                     () -> {
-                        var ids = new ArrayList<String>();
-                        ids.add("");
-                        BattleTimeline.tracks(o.tier()).forEach(t -> ids.add(t.id()));
-                        change(
-                                new Options(
-                                        o.tier(),
-                                        o.rounds(),
-                                        ids.get((ids.indexOf(o.track()) + 1) % ids.size()),
-                                        o.free(),
-                                        o.guestFirst()));
+                        if (music != null) music.stop();
+                        music = null;
+                        openCatalogue(o.tier(), o.track());
                     });
+            button(x + w - 52, y + 23, 52, "Авто", () -> selectTrack(o.tier(), "")).active = !o.track().isEmpty();
             button(
                     x,
                     y + 46,
@@ -228,13 +226,9 @@ final class OnlineScreen extends Screen {
         command(Op.SETTINGS, o);
     }
 
-    private String trackLabel(String id) {
-        if (id.isEmpty()) return "Автовыбор";
-        return BattleRecord.catalog().stream()
-                .filter(t -> t.id().equals(id))
-                .findFirst()
-                .map(BattleRecord.Track::label)
-                .orElse(id);
+    @Override protected void selectTrack(int tier, String id) {
+        var o = view.options();
+        change(new Options(tier, o.rounds(), id, o.free(), o.guestFirst()));
     }
 
     private String previewTrack = "";
@@ -265,6 +259,8 @@ final class OnlineScreen extends Screen {
 
     @Override
     public void tick() {
+        super.tick();
+        if (browsing()) return;
         if (view.phase() == Phase.LOBBY) {
             if (System.nanoTime() >= previewUntil) preview();
             return;
@@ -326,6 +322,7 @@ final class OnlineScreen extends Screen {
 
     @Override
     public void onClose() {
+        if (backFromCatalogue()) return;
         if (!leaving
                 && replay == null
                 && view.phase() != Phase.CLOSED
@@ -336,6 +333,7 @@ final class OnlineScreen extends Screen {
 
     @Override
     public void removed() {
+        super.removed();
         if (!leaving
                 && replay == null
                 && view.phase() != Phase.CLOSED
@@ -348,7 +346,7 @@ final class OnlineScreen extends Screen {
     }
 
     @Override
-    public void render(GuiGraphics g, int mx, int my, float delta) {
+    protected void renderPanel(GuiGraphics g, int mx, int my, float delta) {
         int cx = width / 2, y = height / 2;
         g.fillGradient(0, 0, width, height, 0xda131022, 0xd9131e25);
         int color = 0xff70efef;
@@ -431,7 +429,6 @@ final class OnlineScreen extends Screen {
             int top = y - 16;
             verdict.draw(g, font, view.message(), "", "", cx - boxWidth / 2, top, boxWidth, height - 42 - top);
         }
-        super.render(g, mx, my, delta);
     }
 
     private void centered(GuiGraphics g, String text, int y, int color) {

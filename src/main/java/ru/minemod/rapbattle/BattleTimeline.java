@@ -16,7 +16,10 @@ public final class BattleTimeline {
     public static final int MAX_ROUNDS = 5;
     public record Beat(String id, int bpm) {}
 
-    public record Recording(String id, String artist, String title, int bpm) {}
+    public record Recording(String id, String artist, String title, int bpm) {
+        public String label() { return artist + " — " + title + " · " + bpm + " BPM"; }
+        public int tier() { return bpm <= 110 ? 1 : bpm <= 150 ? 2 : 3; }
+    }
     public static final List<Recording> CATALOG;
     private static final List<List<Beat>> TRACKS;
 
@@ -28,7 +31,7 @@ public final class BattleTimeline {
             throw new ExceptionInInitializerError(error);
         }
         TRACKS = java.util.stream.IntStream.rangeClosed(1, 3).mapToObj(tier -> CATALOG.stream()
-            .filter(r -> (r.bpm() <= 110 ? 1 : r.bpm() <= 150 ? 2 : 3) == tier)
+            .filter(r -> r.tier() == tier)
             .map(r -> new Beat(r.id(), r.bpm())).toList()).toList();
     }
 

@@ -37,9 +37,12 @@ public final class JudgeTest {
             RapSettings.load(temp);
             require(RapSettings.savedJudgeKey(custom).isEmpty() && !Files.readString(path).contains("judge.savedKey"),
                 "Clearing the key also removes its persisted value.");
-            require(JudgeProfile.Mode.FAST.timeout() == 30 && JudgeProfile.Mode.BALANCED.timeout() == 70
-                && JudgeProfile.Mode.ACCURATE.timeout() == 110, "Double each judge's request budget.");
+            require(JudgeProfile.Mode.FAST.timeout(1) == 30 && JudgeProfile.Mode.BALANCED.timeout(1) == 70
+                && JudgeProfile.Mode.ACCURATE.timeout(1) == 110, "Keep the original single-round budgets.");
+            require(JudgeProfile.Mode.FAST.timeout(5) == 90 && JudgeProfile.Mode.BALANCED.timeout(5) == 150
+                && JudgeProfile.Mode.ACCURATE.timeout(5) == 230, "Allow extra processing time for each additional round.");
             verifyLlmRequests();
+            verifyLongFreestyle();
 
             for (String line : List.of("е е коса коса", "коса скала зола гитара коса скала зола гитара коса скала зола гитара",
                     "снежок порог вокзал металл")) {
@@ -110,6 +113,70 @@ public final class JudgeTest {
             "Белым снегом лежало руно\nТы из шерсти построил кино\nНа экране один только я\nДаже титры — фамилия «Бя»"),
             List.of(List.of("снежок", "порог", "вокзал", "металл")),
             List.of(new BattleNetwork.Take(text, voice, rhythm, hits))).join();
+    }
+
+    private static void verifyLongFreestyle() throws Exception {
+        var fixture = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var requests = new java.util.concurrent.CopyOnWriteArrayList<com.google.gson.JsonObject>();
+        fixture.createContext("/", exchange -> {
+            try (exchange) {
+                var json = com.google.gson.JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+                requests.add(json);
+                String result;
+                int status;
+                if (json.has("max_completion_tokens")) {
+                    status = 400;
+                    result = "{\"error\":\"Unsupported field: max_completion_tokens\"}";
+                } else {
+                    status = 200;
+                    String system = json.getAsJsonArray("messages").get(0).getAsJsonObject().get("content").getAsString();
+                    String winner = system.contains("Оба человека") ? "B" : "player";
+                    String verdict = "{\"winner\":\"" + winner + "\",\"reason\":\"Бис!\"}";
+                    result = "{\"choices\":[{\"message\":{\"content\":" + new com.google.gson.Gson().toJson(verdict) + "}}]}";
+                }
+                byte[] bytes = result.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(status, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        fixture.start();
+        try {
+            var profile = new JudgeProfile(JudgeProfile.Mode.FAST, JudgeProfile.Connection.OPENAI,
+                "http://127.0.0.1:" + fixture.getAddress().getPort(), "fixture", "", JudgeProfile.Criticism.HARD);
+            var access = new RapSettings.JudgeAccess(profile, "");
+            var takes = java.util.stream.IntStream.range(0, 5).mapToObj(i ->
+                new BattleNetwork.Take("Я жонглирую блоками ".repeat(17) + i, 89, 84, 3)).toList();
+            var result = BattleJudge.judge(access, "Дракон", java.util.Collections.nCopies(5, "яйцо"),
+                java.util.Collections.nCopies(5, "Мой куплет"), java.util.Collections.nCopies(5, List.of("", "", "", "")), takes).join();
+            require(result.llm() && requests.size() == 2, "Legacy endpoint returns one real verdict after rejecting the modern token limit.");
+            var payload = requests.get(1);
+            require(payload.get("max_tokens").getAsInt() > 0 && !payload.has("max_completion_tokens"), "Negotiate the legacy generation limit.");
+            var rounds = userData(payload).getAsJsonArray("раунды");
+            require(rounds.size() == 5, "Include every solo round.");
+            for (int i = 0; i < rounds.size(); i++) {
+                var r = rounds.get(i).getAsJsonObject();
+                require(!r.has("cues") && r.get("player").getAsString().equals(takes.get(i).transcript())
+                    && r.get("beat").toString().equals("[89,84,3]") && r.get("mob").getAsString().equals("Мой куплет"),
+                    "Keep lyrics and timing intact while omitting empty freestyle cues.");
+            }
+            requests.clear();
+            var duel = BattleJudge.duel(access, takes, takes).join();
+            require(duel.winner() == 1 && duel.reason().contains("LLM") && requests.size() == 2, "Resolve a five-round PvP verdict.");
+            var seats = userData(requests.get(1));
+            for (String seat : List.of("A", "B")) {
+                var turns = seats.getAsJsonArray(seat);
+                require(turns.size() == 5 && turns.get(4).getAsJsonObject().get("player").getAsString().equals(takes.get(4).transcript()),
+                    "The final verse of each player reaches the judge.");
+            }
+        } finally {
+            fixture.stop(0);
+        }
+    }
+
+    private static com.google.gson.JsonObject userData(com.google.gson.JsonObject payload) {
+        var messages = payload.getAsJsonArray("messages");
+        return com.google.gson.JsonParser.parseString(messages.get(messages.size() - 1).getAsJsonObject().get("content").getAsString()).getAsJsonObject();
     }
 
     private static void require(boolean valid, String message) {

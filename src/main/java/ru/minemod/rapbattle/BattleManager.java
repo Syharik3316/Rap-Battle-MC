@@ -274,7 +274,7 @@ public final class BattleManager {
         var access = RapSettings.judgeAccess();
         boolean llmRequested = BattleJudge.usesLlm(access.profile(), cleaned);
         duel.judging = true;
-        duel.deadline = now + (access.profile().mode().timeout() + 20L) * SECOND;
+        duel.deadline = now + (access.profile().mode().timeout(cleaned.size()) + 20L) * SECOND;
         duel.revealAt = llmRequested ? now + 2_400_000_000L : now;
         duel.send(llmRequested ? "llm_wait" : "judging", "", "");
         BattleJudge.judge(access, duel.mobName, duel.prompts, duel.verses, duel.playerRhymes, cleaned)

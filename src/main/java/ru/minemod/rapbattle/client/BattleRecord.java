@@ -1,7 +1,5 @@
 package ru.minemod.rapbattle.client;
 
-import java.util.List;
-import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
@@ -17,23 +15,14 @@ import ru.minemod.rapbattle.BattleTimeline;
 
 @Mod.EventBusSubscriber(modid = "rapbattle", value = Dist.CLIENT)
 public final class BattleRecord {
-    record Track(String id, String artist, String title, int bpm) {
-        String label() { return artist + " — " + title + " · " + bpm + " BPM"; }
-    }
-    private static final List<Track> TRACKS = BattleTimeline.CATALOG.stream()
-        .map(t -> new Track(t.id(), t.artist(), t.title(), t.bpm())).toList();
-    private final Track track;
+    private final BattleTimeline.Recording track;
     private BeatStream playing;
     private SoundInstance adlib;
     private long requested;
     private long epoch;
 
     BattleRecord(String id, int bpm) {
-        track = catalog().stream().filter(t -> id.equals(t.id()) && t.bpm() == bpm).findFirst().orElse(null);
-    }
-
-    static List<Track> catalog() {
-        return TRACKS;
+        track = BattleTimeline.CATALOG.stream().filter(t -> id.equals(t.id()) && t.bpm() == bpm).findFirst().orElse(null);
     }
 
     private static final class BeatStream extends SimpleSoundInstance {

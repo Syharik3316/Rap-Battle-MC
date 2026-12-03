@@ -30,7 +30,16 @@ public final class MobVerseTest {
             var tracks = new java.util.HashSet<String>();
             for (int seed = 0; seed < BattleTimeline.tracks(tier).size(); seed++) tracks.add(BattleTimeline.trackId(new UUID(0, seed), tier));
             require(tracks.size() == BattleTimeline.tracks(tier).size() && tracks.size() >= 9, "Each tier has its own rotation.");
+            var catalog = TrackMenuScreen.searchTracks(tier, " ");
+            require(catalog.size() == tracks.size() && catalog.stream().allMatch(t -> tracks.contains(t.id())),
+                "The browser lists every selectable track in this tier.");
         }
+        var matches = TrackMenuScreen.searchTracks(1, "92  mARCell");
+        require(matches.stream().anyMatch(t -> t.id().equals("clash"))
+            && matches.stream().allMatch(t -> t.artist().equalsIgnoreCase("Marcell") && t.bpm() == 92),
+            "Search artist and BPM in any order.");
+        require(TrackMenuScreen.searchTracks(2, "BLACK OPS").stream().anyMatch(t -> t.id().equals("black-ops-128"))
+            && TrackMenuScreen.searchTracks(2, "no-such-song-314159").isEmpty(), "Search titles and handle empty results.");
         require(BattleTimeline.degrees(0) == 30 && BattleTimeline.degrees(50) == -15
             && BattleTimeline.degrees(100) == -60, "Hot, frost threshold, and cold match the thermometer scale.");
         System.out.println("Word timing, tier track rotation, and frost threshold passed.");

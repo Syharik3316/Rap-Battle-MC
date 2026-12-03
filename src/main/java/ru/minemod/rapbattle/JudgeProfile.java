@@ -34,21 +34,25 @@ public record JudgeProfile(Mode mode, Connection connection, String endpoint, St
     }
 
     public enum Mode {
-        FAST("Быстрый", 30),
-        BALANCED("Баланс", 70),
-        ACCURATE("Точный", 110),
-        RULES("Резервный", 0);
+        FAST("Быстрый", 30, 15),
+        BALANCED("Баланс", 70, 20),
+        ACCURATE("Точный", 110, 30),
+        RULES("Резервный", 0, 0);
 
         private final String label;
-        private final int timeout;
+        private final int firstRoundSeconds;
+        private final int extraRoundSeconds;
 
-        Mode(String label, int timeout) {
+        Mode(String label, int firstRoundSeconds, int extraRoundSeconds) {
             this.label = label;
-            this.timeout = timeout;
+            this.firstRoundSeconds = firstRoundSeconds;
+            this.extraRoundSeconds = extraRoundSeconds;
         }
 
         public String label() { return label; }
-        public int timeout() { return timeout; }
+        public int timeout(int rounds) {
+            return firstRoundSeconds + extraRoundSeconds * (Math.max(1, Math.min(BattleTimeline.MAX_ROUNDS, rounds)) - 1);
+        }
 
         static Mode read(String setting, Mode fallback) {
             try {
