@@ -56,6 +56,13 @@ public final class VoiceMeterTest {
         boolean peak = false;
         for (float v : levels) peak |= v > 0.2f;
         require(levels.length == 48 && peak && levels[levels.length - 1] == 0, "Invalid rolling waveform");
+        var spans = java.util.List.of(new PunchClip.Span("Барабан молчит.",0,2100),
+            new PunchClip.Span("Фитиль ушёл в отпуск!",3000,4900), new PunchClip.Span("Дай огня.",5100,6700));
+        String words = "Барабан молчит. Фитиль ушёл в отпуск! Дай огня.";
+        var cut = PunchClip.locate(2,"ушёл в отпуск",words,120000,spans).orElseThrow();
+        require(cut.round() == 2 && cut.from() == 41600 && cut.to() == 85600, "Use speech timestamps and leave room around the quote");
+        require(PunchClip.locate(2,"выдумка",words,120000,spans).isEmpty(), "Never export an invented quote");
+        require(PunchClip.locate(2,"Дай огня",words,120000,java.util.List.of()).orElseThrow().to() == 120000, "Keep the whole take without timestamps");
         System.out.println("Synthetic PCM passed: on beat " + onBeat + ", late " + late);
     }
 
@@ -68,6 +75,8 @@ public final class VoiceMeterTest {
         timing.accent(START + Math.round(11.02 * beat));
         timing.accent(START + Math.round(14 * beat));
         require(timing.marks(START + Math.round(3.16 * beat)).checked() == 0, "The timing window must settle first.");
+        require(timing.offsetMillis(1) > 0 && timing.offsetMillis(2) >= 0 && timing.offsetMillis(3) == Integer.MAX_VALUE,
+            "Practice keeps the closest signed offset and distinguishes a missing accent.");
         var complete = timing.marks(START + Math.round(16 * beat));
         require(complete.checked() == 4 && complete.mask() == 0b0101, "Late or repeated onset miscount at " + bpm);
         require(ru.minemod.rapbattle.BattleTimeline.delivery(70, 65, 2, 2)

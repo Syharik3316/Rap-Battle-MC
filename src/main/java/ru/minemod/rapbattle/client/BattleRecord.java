@@ -25,7 +25,10 @@ public final class BattleRecord {
         track = BattleTimeline.CATALOG.stream().filter(t -> id.equals(t.id()) && t.bpm() == bpm).findFirst().orElse(null);
     }
 
-    private static final class BeatStream extends SimpleSoundInstance {
+    private static final class BeatStream extends SimpleSoundInstance implements net.minecraft.client.resources.sounds.TickableSoundInstance {
+        @Override public void tick() {}
+        @Override public boolean isStopped() { return false; }
+        void duck(boolean quiet) { volume = quiet ? .0001f : .72f; }
         volatile long audioStarted;
         BeatStream(String id) {
             super(ResourceLocation.fromNamespaceAndPath("rapbattle", "stage." + id), SoundSource.RECORDS,
@@ -90,10 +93,20 @@ public final class BattleRecord {
         if (!BuiltInRegistries.SOUND_EVENT.containsKey(key)) return;
         stopVoice();
         float pitch = .91f + (line % 4) * .05f + (word % 3) * .045f - (rhyme ? .08f : 0);
-        adlib = new SimpleSoundInstance(key, SoundSource.VOICE, rhyme ? .93f : .78f, pitch,
+        var listener = Minecraft.getInstance().player;
+        if (path.equals("ender_dragon") && listener != null) {
+            double angle = 2 * Math.PI * (line + word * .18) / 4;
+            var forward = listener.getLookAngle().multiply(1, 0, 1).normalize();
+            var side = forward.cross(new net.minecraft.world.phys.Vec3(0, 1, 0));
+            var pos = listener.getEyePosition().add(forward.scale(4 * Math.cos(angle))).add(side.scale(4 * Math.sin(angle)));
+            adlib = new SimpleSoundInstance(key, SoundSource.VOICE, 1f, pitch, SoundInstance.createUnseededRandom(), false, 0,
+                SoundInstance.Attenuation.LINEAR, pos.x, pos.y, pos.z, false);
+        } else adlib = new SimpleSoundInstance(key, SoundSource.VOICE, rhyme ? .93f : .78f, pitch,
                 SoundInstance.createUnseededRandom(), false, 0, SoundInstance.Attenuation.NONE, 0, 0, 0, true);
         Minecraft.getInstance().getSoundManager().play(adlib);
     }
+
+    void duck(boolean quiet) { if (playing != null) playing.duck(quiet); }
 
     void stopVoice() {
         if (adlib != null) {

@@ -14,7 +14,7 @@ final class BattleOptionsScreen extends TrackMenuScreen {
     private final Screen parent;
     private final String[] choices = new String[3];
     private boolean freestyle;
-    private boolean recording;
+    private boolean recording, comebacks;
     private String status = "";
     private int top;
 
@@ -24,11 +24,12 @@ final class BattleOptionsScreen extends TrackMenuScreen {
         var saved = RapSettings.battleOptions();
         freestyle = saved.freestyle();
         recording = saved.recording();
+        comebacks = saved.comebacks();
         for (int i = 0; i < choices.length; i++) choices[i] = saved.track(i + 1);
     }
 
     @Override protected void initPanel() {
-        top = Math.max(4, (height - 186) / 2);
+        top = Math.max(4, (height - 211) / 2);
         int panel = Math.min(406, width - 18);
         int x = (width - panel) / 2;
         for (int i = 0; i < 3; i++) {
@@ -57,18 +58,22 @@ final class BattleOptionsScreen extends TrackMenuScreen {
         addRenderableWidget(CycleButton.onOffBuilder().withInitialValue(recording)
             .create(x + half + 6, top + 119, panel - half - 6, 20, Component.literal("Сохранять баттлы"),
                 (button, value) -> recording = value));
+        addRenderableWidget(CycleButton.onOffBuilder().withInitialValue(comebacks)
+            .create(x, top + 142, half, 20, Component.literal("Ответки мобов"), (button, value) -> comebacks = value));
+        addRenderableWidget(Button.builder(Component.literal("Тренировка"), button -> minecraft.setScreen(new PracticeScreen(this, choices, freestyle)))
+            .bounds(x + half + 6, top + 142, panel - half - 6, 20).build());
         int third = (panel - 8) / 3;
         addRenderableWidget(Button.builder(Component.literal("Сохранить"), button -> save())
-            .bounds(x, top + 161, third, 20).build());
+            .bounds(x, top + 184, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Архив"), button -> minecraft.setScreen(new BattleArchiveScreen(this)))
-            .bounds(x + third + 4, top + 161, third, 20).build());
+            .bounds(x + third + 4, top + 184, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Назад"), button -> onClose())
-            .bounds(x + 2 * (third + 4), top + 161, third, 20).build());
+            .bounds(x + 2 * (third + 4), top + 184, third, 20).build());
     }
 
     private void save() {
         try {
-            var options = new RapSettings.BattleOptions(freestyle, recording, choices[0], choices[1], choices[2]);
+            var options = new RapSettings.BattleOptions(freestyle, recording, comebacks, choices[0], choices[1], choices[2]);
             RapSettings.saveBattleOptions(options);
             if (minecraft.getConnection() != null && BattleNetwork.present(minecraft.getConnection().getConnection())) BattleNetwork.preferences(options);
             onClose();
@@ -92,6 +97,6 @@ final class BattleOptionsScreen extends TrackMenuScreen {
         g.drawCenteredString(font, title, width / 2, top + 5, 0xffffe39a);
         int x = (width - Math.min(406, width - 18)) / 2;
         for (int i = 0; i < 3; i++) g.drawString(font, TIERS.get(i), x, top + 25 + i * 31, 0xffdcecf2);
-        g.drawCenteredString(font, font.plainSubstrByWidth(status, width - 20), width / 2, top + 147, 0xffa5ddf6);
+        g.drawCenteredString(font, font.plainSubstrByWidth(status, width - 20), width / 2, top + 170, 0xffa5ddf6);
     }
 }

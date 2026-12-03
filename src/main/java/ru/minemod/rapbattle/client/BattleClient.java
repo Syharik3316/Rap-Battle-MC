@@ -42,6 +42,10 @@ public final class BattleClient {
         }
     }
 
+    public static void reply(ru.minemod.rapbattle.Comebacks.Line line) {
+        if (Minecraft.getInstance().screen instanceof BattleScreen s && s.matches(line.id())) s.reply(line);
+    }
+
     public static void thought(BattleNetwork.Thought thought) { ThoughtBubbles.show(thought); }
     public static void freeze(ResourceLocation dimension, boolean frozen) { frozenDimension = frozen ? dimension : null; }
     public static boolean frozen(ClientLevel level) {

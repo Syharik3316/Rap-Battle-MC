@@ -31,7 +31,8 @@ public final class VoiceMeter {
     private final float[] envelope = new float[LEVELS];
     private final long[] levelTimes = new long[LEVELS];
     private double activeSeconds;
-    private int accents;
+    private int accents, beatMask;
+    public int beatMask() { return beatMask; }
     private double precision;
     private long articulatedUntil;
     private long lastAccent = Long.MIN_VALUE / 2;
@@ -80,6 +81,8 @@ public final class VoiceMeter {
                 accents++;
                 lastAccent = time;
                 rhymeTiming.accent(time);
+                int nearest = (int) Math.round(position / 2);
+                if (nearest >= 0 && nearest < 16 && Math.abs(position / 2 - nearest) <= .21) beatMask |= 1 << nearest;
             }
         }
         slowRms += (rms - slowRms) * 0.16;
@@ -113,6 +116,8 @@ public final class VoiceMeter {
     public boolean canTranscribe() { return activeSeconds >= 0.25 && accents >= 2; }
 
     public RhymeTiming.Marks rhymes(long now) { return rhymeTiming.marks(now); }
+
+    public int offsetMillis(int bar) { return rhymeTiming.offsetMillis(bar); }
 
     public float[] levels(long now) {
         float[] result = new float[LEVELS];

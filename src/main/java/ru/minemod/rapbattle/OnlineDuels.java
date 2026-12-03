@@ -30,6 +30,7 @@ public final class OnlineDuels {
         byte[][] audio;
         int[] written;
         String[] words;
+        String quote = "";
         List<String> cues = List.of();
 
         Match(ServerPlayer a, ServerPlayer b) {
@@ -257,6 +258,7 @@ public final class OnlineDuels {
                                         () -> {
                                             if (players.get(m.p[0].getUUID()) != m
                                                     || m.phase != Phase.JUDGING) return;
+                                            if (result != null) m.quote = result.quote();
                                             finish(
                                                     m,
                                                     error == null ? result.winner() : -1,
@@ -313,7 +315,7 @@ public final class OnlineDuels {
                         winner,
                         reason,
                         m.cues,
-                        transcript);
+                        transcript, m.quote);
         ServerRecordings.save(m.p[0].server, e, m.audio);
     }
 

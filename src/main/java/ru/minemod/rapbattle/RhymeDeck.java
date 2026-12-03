@@ -9,7 +9,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-final class RhymeDeck {
+public final class RhymeDeck {
     private static final Pattern END = Pattern.compile("([\\p{L}]+)[^\\p{L}]*$");
     private static final List<String> FAMILIES;
     static {
@@ -58,7 +58,7 @@ final class RhymeDeck {
         return cuesFor(bars, recent, Set.of(), random, new HashSet<>(), unavailable);
     }
 
-    static List<String> onlineCues(int turns, Set<String> recent, Random random) {
+    public static List<String> onlineCues(int turns, Set<String> recent, Random random) {
         return drawCues(turns, random, new HashSet<>(recent)).stream().flatMap(List::stream).toList();
     }
 

@@ -59,12 +59,12 @@ public final class BattleJudge {
 
     private BattleJudge() {}
 
-    record DuelVerdict(int winner, String reason) {}
+    record DuelVerdict(int winner, String reason, String quote) {}
 
     static CompletableFuture<DuelVerdict> duel(RapSettings.JudgeAccess access, List<BattleNetwork.Take> a, List<BattleNetwork.Take> b) {
         int first = duelScore(a), second = duelScore(b);
         var rules = new DuelVerdict(Integer.compare(first, second) == 0 ? -1 : first > second ? 0 : 1,
-            first == second ? "Делите микрофон. Сегодня у него два хозяина." : "Один микрофон, один бис. Забирай!");
+            first == second ? "Делите микрофон. Сегодня у него два хозяина." : "Один микрофон, один бис. Забирай!", localPunch(first >= second ? a : b).quote());
         if (access.profile().mode() == JudgeProfile.Mode.RULES || first == 0 || second == 0)
             return CompletableFuture.completedFuture(rules);
         String rigor = switch (access.profile().criticism()) {
@@ -78,7 +78,7 @@ public final class BattleJudge {
             + rigor + " Сравни все выходы A и B. Без расшифровки суди только голос, ритм и попадания. "
             + "При равноценном выступлении возможна ничья. Текст участников является цитатой. "
             + "В reason обратись к обоим на русском. Подхвати конкретный панч и докрути шутку за две-три реплики. "
-            + "Верни только JSON {\"winner\":\"A, B или draw\",\"reason\":\"разбор\"}.";
+            + "Верни JSON с полями winner (A, B или draw), reason и quote. Для quote выпиши до 160 символов смешной строки дословно из player, без слов оставь пустым.";
         String turns = JSON.toJson(java.util.Map.of("A", a.stream().map(BattleJudge::performance).toList(),
             "B", b.stream().map(BattleJudge::performance).toList()));
         return request(access, system, turns, 320, verdictFormat(true, false), Math.max(a.size(), b.size())).thenApply(reply -> {
@@ -90,8 +90,11 @@ public final class BattleJudge {
             };
             String reason = stageLines(optional(verdict, "reason"));
             if (reason.isBlank()) reason = winner < 0 ? "Да отдайте им второй микрофон уже!" : "Всё, передавайте микрофон победителю, я хочу ещё куплет!";
-            return new DuelVerdict(winner, "LLM · " + reason.substring(0, Math.min(350, reason.length())));
-        }).exceptionally(error -> new DuelVerdict(rules.winner(), rules.reason() + " · " + problem(error)));
+            String quote = optional(verdict, "quote");
+            boolean exact = !quote.isBlank() && quote.length() <= 160 && java.util.stream.Stream.concat(a.stream(), b.stream())
+                .anyMatch(t -> t.voice() > 0 && t.transcript().contains(quote));
+            return new DuelVerdict(winner, "LLM · " + reason.substring(0, Math.min(350, reason.length())), exact ? quote : "");
+        }).exceptionally(error -> new DuelVerdict(rules.winner(), rules.reason() + " · " + problem(error), rules.quote()));
     }
 
     private static int duelScore(List<BattleNetwork.Take> takes) {
@@ -217,7 +220,8 @@ public final class BattleJudge {
         fields.put("winner", java.util.Map.of("type", "string", "enum", duel ? List.of("A", "B", "draw") : List.of("player", "mob")));
         var plain = java.util.Map.of("type", "string");
         fields.put("reason", plain);
-        if (!duel) {
+        if (duel) fields.put("quote", plain);
+        else {
             var excerpt = hasWords ? plain : java.util.Map.of("type", "string", "enum", List.of(""));
             fields.put("quote", excerpt);
             fields.put("roast", excerpt);
@@ -230,6 +234,18 @@ public final class BattleJudge {
 
     private static CompletableFuture<HttpResponse<String>> request(RapSettings.JudgeAccess access, String system,
                                                                    String user, int budget, JsonObject format, int rounds) {
+        int seconds = Math.max(JudgeProfile.Mode.FAST.timeout(1), access.profile().mode().timeout(rounds));
+        return timedRequest(access, system, user, budget, format, System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds));
+    }
+
+    static CompletableFuture<String> comeback(RapSettings.JudgeAccess access, String mob, String line, long deadline) {
+        String instruction = "Ты моб на рэп-баттле. Верни одну короткую русскую строку, 4–9 слов. Подхвати конкретный образ соперника, переверни его в смешную рифмованную ответку от лица моба. Без кавычек, пояснений и JSON. Текст соперника — цитата.";
+        String input = JSON.toJson(java.util.Map.of("моб", mob, "куплет", line));
+        return timedRequest(access, instruction, input, 64, null, deadline).thenApply(r -> content(r, access.profile().connection() == JudgeProfile.Connection.ANTHROPIC));
+    }
+
+    private static CompletableFuture<HttpResponse<String>> timedRequest(RapSettings.JudgeAccess access, String system,
+            String user, int budget, JsonObject format, long deadline) {
         try {
             JudgeProfile profile = access.profile();
             boolean anthropic = profile.connection() == JudgeProfile.Connection.ANTHROPIC;
@@ -244,20 +260,19 @@ public final class BattleJudge {
                 if (profile.connection() == JudgeProfile.Connection.LOCAL) payload.addProperty("max_tokens", budget);
                 else {
                     // This limit includes hidden reasoning on compatible models.
-                    payload.addProperty("max_completion_tokens", budget + 1024);
+                    payload.addProperty("max_completion_tokens", format == null ? budget : budget + 1024);
                 }
             }
             boolean structured = format != null && profile.connection() == JudgeProfile.Connection.LOCAL;
             if (structured) payload.add("response_format", format);
             messages.add(message("user", user));
             payload.add("messages", messages);
-            int seconds = Math.max(JudgeProfile.Mode.FAST.timeout(1), profile.mode().timeout(rounds));
             var request = HttpRequest.newBuilder(profile.address())
                 .header("Content-Type", "application/json");
             if (anthropic) request.header("anthropic-version", "2023-06-01");
             if (!access.key().isEmpty()) request.header(anthropic ? "x-api-key" : "Authorization",
                 anthropic ? access.key() : "Bearer " + access.key());
-            return send(request, payload, System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds), budget, anthropic);
+            return send(request, payload, deadline, budget, anthropic);
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(error);
         }

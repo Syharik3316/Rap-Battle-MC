@@ -36,17 +36,48 @@ final class MobThoughts {
         };
     }
 
+    static void remember(net.minecraft.server.level.ServerPlayer player, Mob mob, boolean won) {
+        long time = player.server.overworld().getGameTime();
+        var story = BattleMastery.child(BattleMastery.child(player.getPersistentData(),
+            net.minecraft.world.entity.player.Player.PERSISTED_NBT_TAG), "rapbattle_story");
+        story.putString("opponent", mob.getType().getDescription().getString());
+        story.putUUID("source", mob.getUUID());
+        story.putBoolean("won", won);
+        story.putLong("expires", time + 24000);
+        if (!won) BattleMastery.child(mob.getPersistentData(), "rapbattle_boasts").putLong(player.getStringUUID(), time + 100);
+    }
+
     static void tick(MinecraftServer server, int tick) {
         if (tick % 90 != 0) return;
         var spoken = new java.util.HashSet<Integer>();
         for (var player : server.getPlayerList().getPlayers()) {
-            if (player.isSpectator() || BattleManager.frozen(player.serverLevel()) || player.getRandom().nextInt(3) != 0) continue;
+            if (player.isSpectator() || BattleManager.frozen(player.serverLevel()) || BattleManager.performing(player) || OnlineDuels.onStage(player)) continue;
             List<Mob> nearby = player.serverLevel().getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(9),
-                mob -> mob.isAlive() && !spoken.contains(mob.getId()) && player.hasLineOfSight(mob));
-            if (!nearby.isEmpty()) {
+                mob -> mob.isAlive() && !spoken.contains(mob.getId()) && mob.hasLineOfSight(player));
+            long now = server.overworld().getGameTime();
+            var victor = nearby.stream().filter(mob -> {
+                var boasts = mob.getPersistentData().getCompound("rapbattle_boasts");
+                return boasts.contains(player.getStringUUID()) && now >= boasts.getLong(player.getStringUUID());
+            }).min(java.util.Comparator.comparingDouble(mob -> mob.distanceToSqr(player)));
+            if (victor.isPresent()) {
+                Mob mob = victor.get();
+                mob.getPersistentData().getCompound("rapbattle_boasts").putLong(player.getStringUUID(), now + 800);
+                BattleNetwork.thought(player, mob, MobBoasts.line(BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).toString(), mob.getName().getString()));
+                spoken.add(mob.getId());
+                continue;
+            }
+            if (!nearby.isEmpty() && player.getRandom().nextInt(3) == 0) {
                 Mob mob = nearby.get(player.getRandom().nextInt(nearby.size()));
                 spoken.add(mob.getId());
-                BattleNetwork.thought(mob, text(mob, "idle"));
+                var story = player.getPersistentData().getCompound(net.minecraft.world.entity.player.Player.PERSISTED_NBT_TAG).getCompound("rapbattle_story");
+                if (now < story.getLong("expires") && now >= story.getLong("next") && story.hasUUID("source")
+                        && !mob.getUUID().equals(story.getUUID("source"))) {
+                    String who = story.getString("opponent");
+                    String gossip = story.getBoolean("won") ? "Говорят, " + who + " после тебя микрофон выставил на продажу."
+                        : who + " уже всем рассказал про ваш баттл. Мне два раза.";
+                    BattleNetwork.thought(player, mob, gossip);
+                    story.putLong("next", now + 1600);
+                } else BattleNetwork.thought(player, mob, text(mob, "idle"));
             }
         }
     }

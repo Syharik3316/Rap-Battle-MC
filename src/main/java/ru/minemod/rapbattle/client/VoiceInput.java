@@ -37,8 +37,13 @@ public final class VoiceInput implements AutoCloseable {
     interface Monitor { void samples(long start, int byteOffset, byte[] pcm); }
     private final Monitor monitor;
     public VoiceInput() { this(null); }
-    VoiceInput(Monitor monitor) { this.monitor = monitor; }
-    private final boolean recording = RapSettings.battleOptions().recording();
+    VoiceInput(Monitor monitor) { this(monitor, false); }
+    VoiceInput(Monitor monitor, boolean practice) {
+        this.monitor = monitor;
+        this.practice = practice;
+        recording = !practice && RapSettings.battleOptions().recording();
+    }
+    private final boolean recording, practice;
     private static final AudioFormat FORMAT = new AudioFormat(VoiceMeter.RATE, 16, 1, true, false);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
     public record TakeResult(String transcript, int voice, int rhythm, int rhymeHits) {}
@@ -68,6 +73,7 @@ public final class VoiceInput implements AutoCloseable {
         final CompletableFuture<TakeResult> result = new CompletableFuture<>();
         ByteArrayOutputStream pcm;
         byte[] recorded;
+        final java.util.List<PunchClip.Span> spans = new java.util.ArrayList<>();
         final boolean transcribe;
         boolean sealed;
         final boolean local;
@@ -79,7 +85,7 @@ public final class VoiceInput implements AutoCloseable {
             this.start = start;
             this.end = end;
             meter = new VoiceMeter(start, end, bpm);
-            transcribe = transcriptionConfigured();
+            transcribe = !practice && transcriptionConfigured();
             if (transcribe || recording) pcm = new ByteArrayOutputStream();
             local = transcribe && RapSettings.get("voice.mode", "off").equals("local");
             barNanos = 240_000_000_000L / Math.max(1, bpm);
@@ -145,6 +151,16 @@ public final class VoiceInput implements AutoCloseable {
         return take == null ? RhymeTiming.Marks.NONE : take.meter.rhymes(now);
     }
 
+    synchronized int beatMask(int round) {
+        var t = takes.get(round);
+        return t == null ? 0 : t.meter.beatMask();
+    }
+
+    synchronized int offsetMillis(int round, int bar) {
+        var t = takes.get(round);
+        return t == null ? Integer.MAX_VALUE : t.meter.offsetMillis(bar);
+    }
+
     public synchronized float[] levels() {
         return current == null ? new float[VoiceMeter.LEVELS] : current.meter.levels(System.nanoTime());
     }
@@ -190,7 +206,7 @@ public final class VoiceInput implements AutoCloseable {
         Future<?> job = recognizers.submit(() -> {
             try {
                 byte[] wav = wave(pcm);
-                String verse = clean(t.local ? local(wav, false) : api(wav));
+                String verse = clean(t.local ? local(wav, false, recording ? t.spans : null) : api(wav, recording ? t.spans : null));
                 t.result.complete(new TakeResult(verse, fallback.voice, fallback.rhythm, fallback.rhymeHits));
             } catch (Exception error) {
                 if (!closed && micStatus.equals("Микрофон включён")) {
@@ -202,6 +218,19 @@ public final class VoiceInput implements AutoCloseable {
         CompletableFuture.delayedExecutor(30, TimeUnit.SECONDS).execute(() -> {
             if (t.result.complete(fallback)) job.cancel(true);
         });
+    }
+
+    synchronized PunchClip.Cut highlight(String quote, int rounds) {
+        if (quote.isBlank()) return null;
+        for (int i = 1; i <= rounds; i++) {
+            var t = takes.get(i);
+            if (t == null || t.recorded == null) continue;
+            var result = t.result.getNow(SILENCE);
+            if (result.voice() == 0 || !result.transcript().contains(quote)) continue;
+            var cut = PunchClip.locate(i - 1, quote, result.transcript(), t.recorded.length / 2, t.spans);
+            if (cut.isPresent()) return cut.get();
+        }
+        return null;
     }
 
     boolean recording() { return recording; }
@@ -223,7 +252,7 @@ public final class VoiceInput implements AutoCloseable {
         t.nextPreview = now + 2 * t.barNanos;
         previewJob = previews.submit(() -> {
             try {
-                String verse = clean(local(wave(prefix), true));
+                String verse = clean(local(wave(prefix), true, null));
                 synchronized (this) {
                     if (!closed && current == t && !t.sealed && !verse.isBlank()) t.partialVerse = verse;
                 }
@@ -359,7 +388,7 @@ public final class VoiceInput implements AutoCloseable {
         if (line != null) line.close();
     }
 
-    private static String local(byte[] wav, boolean preview) throws Exception {
+    private static String local(byte[] wav, boolean preview, java.util.List<PunchClip.Span> spans) throws Exception {
         Path recording = Files.createTempFile("rapbattle-", ".wav");
         Path result = Path.of(recording + ".txt");
         Process recognizer = null;
@@ -367,7 +396,9 @@ public final class VoiceInput implements AutoCloseable {
             Files.write(recording, wav);
             ProcessBuilder command = new ProcessBuilder(RapSettings.get("voice.executable", ""), "-m",
                     RapSettings.get("voice.modelPath", ""), "-f", recording.toString(), "-l", "ru",
-                    "-otxt", "-of", recording.toString(), "-t", "4", "-nt");
+                    "-otxt", "-of", recording.toString(), "-t", "4");
+            if (spans == null) command.command().add("-nt");
+            if (spans != null) command.command().addAll(java.util.List.of("-oj", "-ml", "24", "-sow"));
             if (preview) {
                 // Whisper uses 50 audio context positions per second. Keep headroom for short phrases.
                 int context = Math.max(512, Math.min(1500, wav.length / 640 + 128));
@@ -378,15 +409,26 @@ public final class VoiceInput implements AutoCloseable {
             if (!recognizer.waitFor(28, TimeUnit.SECONDS) || recognizer.exitValue() != 0) {
                 throw new IOException("whisper.cpp");
             }
+            if (spans != null) {
+                try {
+                    var data = JsonParser.parseString(Files.readString(Path.of(recording + ".json"))).getAsJsonObject();
+                    for (var item : data.getAsJsonArray("transcription")) {
+                        var s = item.getAsJsonObject();
+                        var offsets = s.getAsJsonObject("offsets");
+                        spans.add(new PunchClip.Span(s.get("text").getAsString(), offsets.get("from").getAsInt(), offsets.get("to").getAsInt()));
+                    }
+                } catch (IOException | RuntimeException ignored) { spans.clear(); }
+            }
             return Files.readString(result, StandardCharsets.UTF_8);
         } finally {
             if (recognizer != null && recognizer.isAlive()) recognizer.destroyForcibly().onExit().join();
+            Files.deleteIfExists(Path.of(recording + ".json"));
             Files.deleteIfExists(result);
             Files.deleteIfExists(recording);
         }
     }
 
-    private static String api(byte[] wav) throws Exception {
+    private static String api(byte[] wav, java.util.List<PunchClip.Span> spans) throws Exception {
         String boundary = UUID.randomUUID().toString();
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         String model = RapSettings.get("voice.model", "whisper-1").replaceAll("[\\r\\n]", "");
@@ -404,7 +446,17 @@ public final class VoiceInput implements AutoCloseable {
         HttpResponse<String> reply = HTTP.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (reply.statusCode() / 100 != 2) throw new IOException("HTTP " + reply.statusCode());
-        return JsonParser.parseString(reply.body()).getAsJsonObject().get("text").getAsString();
+        var data = JsonParser.parseString(reply.body()).getAsJsonObject();
+        if (spans != null && data.has("segments") && data.get("segments").isJsonArray()) {
+            try {
+                for (var item : data.getAsJsonArray("segments")) {
+                    var s = item.getAsJsonObject();
+                    spans.add(new PunchClip.Span(s.get("text").getAsString(), Math.round(s.get("start").getAsFloat()*1000),
+                        Math.round(s.get("end").getAsFloat()*1000)));
+                }
+            } catch (RuntimeException ignored) { spans.clear(); }
+        }
+        return data.get("text").getAsString();
     }
 }
 

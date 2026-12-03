@@ -26,7 +26,18 @@ public final class OnlineArchive {
             int winner,
             String reason,
             List<String> cues,
-            List<String> words) {
+            List<String> words, String quote) {
+        public Entry(UUID id,long date,UUID hostId,UUID guestId,String host,String guest,OnlineNetwork.Options options,
+                     int bpm,int winner,String reason,List<String> cues,List<String> words) {
+            this(id,date,hostId,guestId,host,guest,options,bpm,winner,reason,cues,words,"");
+        }
+
+        public int punchTurn() {
+            if (quote == null || quote.isBlank() || quote.length() > 160) return -1;
+            for (int i = 0; i < words.size(); i++) if (words.get(i).contains(quote)) return i;
+            return -1;
+        }
+
         public boolean participant(UUID player) {
             return player.equals(hostId) || player.equals(guestId);
         }

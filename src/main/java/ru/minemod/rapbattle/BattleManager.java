@@ -57,6 +57,9 @@ public final class BattleManager {
         final Vec3 start;
         final List<String> prompts;
         final List<String> verses;
+        final boolean comebacks;
+        int requestedRound;
+        Comebacks.Line offered;
         final List<List<String>> playerRhymes;
         final long songEnds;
         final int tier;
@@ -87,6 +90,7 @@ public final class BattleManager {
             this.wins = Math.min(goal, wins);
             var options = RapSettings.battleOptions();
             var preference = PREFERENCES.get(player.getUUID());
+            comebacks = preference == null ? options.comebacks() : preference.comebacks();
             freestyle = preference == null ? options.freestyle() : preference.freestyle();
             String preferred = preference == null ? options.track(tier) : preference.track(tier);
             track = boss == null ? BattleTimeline.select(id, tier, preferred) : boss.track;
@@ -97,7 +101,7 @@ public final class BattleManager {
             playerRhymes = freestyle ? bars.stream().map(bar -> List.of("", "", "", "")).toList() : plan.playerRhymes();
             if (!freestyle) VerseBook.remember(player, playerRhymes.stream().flatMap(List::stream).toList());
             prompts = bars.stream().map(VerseBook.Bar::word).toList();
-            verses = bars.stream().map(VerseBook.Bar::text).toList();
+            verses = new java.util.ArrayList<>(bars.stream().map(VerseBook.Bar::text).toList());
             mobName = limit(mob.getName().getString(), 128);
             // Audio runs on a monotonic wall clock even if the server drops below 20 TPS.
             songEnds = System.nanoTime() + Math.round(BattleTimeline.totalBeats(bars.size()) * 60_000_000_000.0 / track.bpm());
@@ -106,7 +110,7 @@ public final class BattleManager {
 
         void send(String phase, String reason, String judgeName) {
             BattleNetwork.send(player, new BattleNetwork.State(id, phase, mob.getId(), mobName,
-                tier, wins, prompts, verses, playerRhymes, limit(reason, 1024), limit(judgeName, 128), quote, roast,
+                tier, wins, prompts, List.copyOf(verses), playerRhymes, limit(reason, 1024), limit(judgeName, 128), quote, roast,
                 phase.equals("won") || phase.equals("lost") ? cold : -1, llm,
                 goal, track.id(), track.bpm(), freestyle, boss == null ? "" : boss.id, mobType));
         }
@@ -252,6 +256,42 @@ public final class BattleManager {
         }
     }
 
+    static void comeback(ServerPlayer player, Comebacks.Cue cue) {
+        if (player == null) return;
+        Duel d = PLAYERS.get(player.getUUID());
+        int round = cue.round(); // Zero-based index of the mob verse receiving the reply.
+        if (d == null || !d.id.equals(cue.id()) || d.judging || !d.comebacks || round <= d.requestedRound
+                || round >= d.verses.size() || cue.hits() > 4) return;
+        double beat = 60e9 / d.track.bpm();
+        long start = d.songEnds - Math.round((d.verses.size() - round) * BattleTimeline.ROUND_BEATS * beat);
+        long now = System.nanoTime();
+        long deadline = start + Math.round(10 * beat);
+        if (now < start - Math.round(14 * beat) || now >= deadline) return;
+        d.requestedRound = round;
+        d.offered = null;
+        String fallback = Comebacks.fallback(cue);
+        var access = RapSettings.judgeAccess();
+        var job = access.profile().mode() == JudgeProfile.Mode.RULES || cue.heard().isBlank()
+            ? java.util.concurrent.CompletableFuture.completedFuture(fallback)
+            : BattleJudge.comeback(access, d.mobName, cue.heard(), Math.min(deadline, now + 7 * SECOND))
+                .handle((line,error) -> error == null ? Comebacks.clean(line, fallback) : fallback);
+        job.thenAccept(line -> player.server.execute(() -> {
+            if (PLAYERS.get(player.getUUID()) != d || d.judging || d.requestedRound != round
+                    || System.nanoTime() >= start + Math.round(12 * beat)) return;
+            if (Comebacks.replaceLast(d.verses.get(round), line).length() > BattleNetwork.MAX_VERSE) return;
+            d.offered = new Comebacks.Line(d.id, round, line);
+            OnlineNetwork.send(player, d.offered);
+        }));
+    }
+
+    static void played(ServerPlayer player, Comebacks.Played played) {
+        if (player == null) return;
+        Duel d = PLAYERS.get(player.getUUID());
+        if (d == null || d.judging || d.offered == null || !d.id.equals(played.id()) || d.offered.round() != played.round()) return;
+        d.verses.set(played.round(), Comebacks.replaceLast(d.verses.get(played.round()), d.offered.line()));
+        d.offered = null;
+    }
+
     static void submit(ServerPlayer sender, UUID id, List<BattleNetwork.Take> takes) {
         if (sender == null) return;
         Duel duel = PLAYERS.get(sender.getUUID());
@@ -263,9 +303,12 @@ public final class BattleManager {
                     || take.rhymeHits() < 0 || take.rhymeHits() > 4
                     || take.transcript().length() > BattleNetwork.MAX_VERSE) return;
         }
-        List<BattleNetwork.Take> cleaned = takes.stream().map(take -> take.voice() == 0
-                ? new BattleNetwork.Take("", 0, 0, 0)
-                : take).toList();
+        List<BattleNetwork.Take> cleaned = new java.util.ArrayList<>();
+        for (var take : takes) {
+            int bonus = duel.boss == null ? 0 : BossRhythm.bonus(duel.boss.id, cleaned.size() + 1, take.accents());
+            cleaned.add(take.voice() == 0 ? new BattleNetwork.Take("", 0, 0, 0)
+                : new BattleNetwork.Take(take.transcript(), take.voice(), Math.min(100, take.rhythm() + bonus), take.rhymeHits()));
+        }
         if (cleaned.stream().anyMatch(take -> take.rhymeHits() == 4)) BattleAdvancements.award(sender, "four_beats");
         MinecraftServer server = sender.server;
         duel.cold = Math.round((float) cleaned.stream()
@@ -318,6 +361,7 @@ public final class BattleManager {
             return;
         }
         release(duel);
+        if (duel.verdict != null) MobThoughts.remember(duel.player, duel.mob, won);
         if (won) {
             BattleMastery.recordWin(duel.player, duel.mob, ++duel.wins);
             BattleAdvancements.win(duel.player, duel.mob.getType(), duel.wins);

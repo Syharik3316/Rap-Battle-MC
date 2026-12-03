@@ -53,8 +53,11 @@ final class BattleArchiveScreen extends Screen {
                     case "closed" -> "  · прерван";
                     default -> "  · поражение";
                 };
-            addRenderableWidget(Button.builder(Component.literal(font.plainSubstrByWidth(label, panel - 10)),
-                button -> play(entry)).bounds(x, 26 + i * 23, panel, 20).build());
+            addRenderableWidget(Button.builder(Component.literal(font.plainSubstrByWidth(label, panel - (entry.highlight() ? 77 : 10))),
+                button -> play(entry)).bounds(x, 26 + i * 23, panel - (entry.highlight() ? 68 : 0), 20).build());
+            if (entry.highlight()) addRenderableWidget(Button.builder(Component.literal("Панч ▶"), button ->
+                minecraft.setScreen(new PunchScreen(this, entry.state().quote(), entry.state().battleId(), () -> BattleArchive.punch(entry))))
+                .bounds(x + panel - 64,26 + i*23,64,20).build());
         }
         addRenderableWidget(Button.builder(Component.literal("↑"), button -> { offset = Math.max(0, offset - rows); init(); })
             .bounds(x, height - 24, 34, 20).build()).active = offset > 0;

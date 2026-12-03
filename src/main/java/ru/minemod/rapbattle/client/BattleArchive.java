@@ -20,7 +20,7 @@ import ru.minemod.rapbattle.BattleNetwork.State;
 import ru.minemod.rapbattle.BattleTimeline;
 
 final class BattleArchive {
-    record Entry(Path path, State state, long recordedAt, double beats) {}
+    record Entry(Path path, State state, long recordedAt, double beats, boolean highlight) {}
     record Replay(Entry entry, List<byte[]> audio) {}
     private record Metadata(State state, long recordedAt, double beats) {}
 
@@ -31,7 +31,7 @@ final class BattleArchive {
         return Minecraft.getInstance().gameDirectory.toPath().resolve("rapbattle-recordings");
     }
 
-    static void save(State state, List<byte[]> recordings, double beats) {
+    static void save(State state, List<byte[]> recordings, double beats, PunchClip.Cut cut) {
         Path directory = directory();
         long date = Instant.now().toEpochMilli();
         CompletableFuture.runAsync(() -> {
@@ -40,6 +40,13 @@ final class BattleArchive {
                 Path temp = Files.createTempFile(directory, "recording-", ".tmp");
                 try {
                     try (var zip = new ZipOutputStream(Files.newOutputStream(temp))) {
+                        if (cut != null) {
+                            try {
+                                byte[] wav = PunchClip.mix(recordings.get(cut.round()), cut, state.track(), state.bpm(),
+                                    20 + 32 * cut.round(), state.boss());
+                                add(zip, "punch.wav", wav);
+                            } catch (IOException error) { LogUtils.getLogger().warn("Could not mix Rap Battle highlight", error); }
+                        }
                         add(zip, "battle.json", JSON.toJson(new Metadata(state, date, beats)).getBytes(StandardCharsets.UTF_8));
                         for (int i = 0; i < recordings.size(); i++) {
                             if (recordings.get(i).length > 0) add(zip, filename(i), VoiceInput.wave(recordings.get(i)));
@@ -83,7 +90,7 @@ final class BattleArchive {
                                 || s.playerRhymes().stream().anyMatch(row -> row.size() != 4)) continue;
                         double end = BattleTimeline.totalBeats(rounds);
                         double beats = data.beats() > 0 && data.beats() <= end ? data.beats() : end;
-                        entries.add(new Entry(file, s, data.recordedAt(), beats));
+                        entries.add(new Entry(file, s, data.recordedAt(), beats, zip.getEntry("punch.wav") != null));
                     }
                 } catch (IOException | RuntimeException ignored) {
                     // A broken recording should not prevent loading the remaining entries.
@@ -91,6 +98,14 @@ final class BattleArchive {
             }
         }
         return List.copyOf(entries);
+    }
+
+    static byte[] punch(Entry entry) throws IOException {
+        try (var zip = new ZipFile(entry.path().toFile())) {
+            var file = zip.getEntry("punch.wav");
+            if (file == null || file.getSize() < 1 || file.getSize() > MAX_WAV) throw new IOException("Missing clip");
+            try (var stream = zip.getInputStream(file)) { return stream.readNBytes(MAX_WAV); }
+        }
     }
 
     static Replay open(Entry entry) throws IOException {

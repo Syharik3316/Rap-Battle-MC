@@ -17,6 +17,9 @@ public final class RhymeTiming {
     private final double beat;
     private final double window;
     private int hits;
+    private final int[] offsets = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE};
+
+    public int offsetMillis(int bar) { return offsets[bar]; }
 
     public RhymeTiming(long start, int bpm) {
         this.start = start;
@@ -27,7 +30,11 @@ public final class RhymeTiming {
     public void accent(long now) {
         double elapsed = now - start;
         int bar = (int) Math.round((elapsed / beat - 3) / BEATS_PER_BAR);
-        if (bar >= 0 && bar < BARS && Math.abs(elapsed - target(bar)) <= window) hits |= 1 << bar;
+        if (bar < 0 || bar >= BARS) return;
+        double delta = elapsed - target(bar);
+        int millis = (int) Math.round(delta / 1e6);
+        if (Math.abs(delta) <= beat / 2 && Math.abs(millis) < Math.abs(offsets[bar])) offsets[bar] = millis;
+        if (Math.abs(delta) <= window) hits |= 1 << bar;
     }
 
     public Marks marks(long now) {

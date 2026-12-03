@@ -17,7 +17,7 @@ import ru.minemod.rapbattle.client.BattleClient;
 
 public final class BattleNetwork {
     public static final int MAX_VERSE = 384;
-    private static final String VERSION = "10";
+    private static final String VERSION = "11";
     static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
         ResourceLocation.fromNamespaceAndPath(RapBattle.ID, "duel"), () -> VERSION, BattleNetwork::compatible, BattleNetwork::compatible);
 
@@ -83,7 +83,8 @@ public final class BattleNetwork {
         }
     }
 
-    public record Take(String transcript, int voice, int rhythm, int rhymeHits) {
+    public record Take(String transcript, int voice, int rhythm, int rhymeHits, int accents) {
+        public Take(String transcript, int voice, int rhythm, int rhymeHits) { this(transcript, voice, rhythm, rhymeHits, 0); }
         public Take(String transcript, int voice, int rhythm) {
             this(transcript, voice, rhythm, 0);
         }
@@ -105,6 +106,7 @@ public final class BattleNetwork {
                 buf.writeByte(take.voice());
                 buf.writeByte(take.rhythm());
                 buf.writeByte(take.rhymeHits());
+                buf.writeShort(take.accents());
             }
         }
 
@@ -113,7 +115,7 @@ public final class BattleNetwork {
             int count = readCount(buf);
             var takes = new java.util.ArrayList<Take>(count);
             for (int i = 0; i < count; i++) {
-                takes.add(new Take(buf.readUtf(MAX_VERSE), buf.readUnsignedByte(), buf.readUnsignedByte(), buf.readUnsignedByte()));
+                takes.add(new Take(buf.readUtf(MAX_VERSE), buf.readUnsignedByte(), buf.readUnsignedByte(), buf.readUnsignedByte(), buf.readUnsignedShort()));
             }
             return new Submission(id, List.copyOf(takes));
         }
@@ -125,6 +127,7 @@ public final class BattleNetwork {
     private record Freeze(ResourceLocation dimension, boolean frozen) {}
 
     static void register() {
+        Comebacks.register();
         CHANNEL.messageBuilder(State.class, 0, NetworkDirection.PLAY_TO_CLIENT)
             .encoder(State::write).decoder(State::read)
             .consumerMainThread((msg, ctx) -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
@@ -160,11 +163,12 @@ public final class BattleNetwork {
         CHANNEL.messageBuilder(Preferences.class, 5, NetworkDirection.PLAY_TO_SERVER)
             .encoder((msg, buf) -> {
                 buf.writeBoolean(msg.freestyle());
+                buf.writeBoolean(msg.comebacks());
                 buf.writeUtf(msg.easy(), 48);
                 buf.writeUtf(msg.medium(), 48);
                 buf.writeUtf(msg.hard(), 48);
             })
-            .decoder(buf -> new Preferences(buf.readBoolean(), buf.readUtf(48), buf.readUtf(48), buf.readUtf(48)))
+            .decoder(buf -> new Preferences(buf.readBoolean(), buf.readBoolean(), buf.readUtf(48), buf.readUtf(48), buf.readUtf(48)))
             .consumerMainThread((msg, ctx) -> BattleManager.preferences(ctx.get().getSender(), msg)).add();
         CHANNEL.messageBuilder(ResetMastery.class, 6, NetworkDirection.PLAY_TO_SERVER)
             .encoder((msg, buf) -> {}).decoder(buf -> new ResetMastery())
@@ -191,6 +195,12 @@ public final class BattleNetwork {
                 CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), thought);
     }
 
+    static void thought(ServerPlayer listener, Mob mob, String text) {
+        if (present(listener.connection.connection))
+            CHANNEL.send(PacketDistributor.PLAYER.with(() -> listener), new Thought(mob.level().dimension().location(), mob.getId(),
+                mob.getX(), mob.getY(1) + .25, mob.getZ(), text.substring(0, Math.min(160, text.length()))));
+    }
+
     public static void submit(UUID battleId, List<Take> takes) {
         CHANNEL.sendToServer(new Submission(battleId, List.copyOf(takes)));
     }
@@ -201,11 +211,11 @@ public final class BattleNetwork {
 
     public static void resetMastery() { CHANNEL.sendToServer(new ResetMastery()); }
 
-    record Preferences(boolean freestyle, String easy, String medium, String hard) {
+    record Preferences(boolean freestyle, boolean comebacks, String easy, String medium, String hard) {
         String track(int tier) { return switch (tier) { case 1 -> easy; case 2 -> medium; default -> hard; }; }
     }
 
     public static void preferences(RapSettings.BattleOptions options) {
-        CHANNEL.sendToServer(new Preferences(options.freestyle(), options.easy(), options.medium(), options.hard()));
+        CHANNEL.sendToServer(new Preferences(options.freestyle(), options.comebacks(), options.easy(), options.medium(), options.hard()));
     }
 }

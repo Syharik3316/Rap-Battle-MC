@@ -23,7 +23,8 @@ final class BattleScreen extends Screen {
     private final int total;
     private final double nanosPerBeat;
     private long epoch;
-    private int scheduled;
+    private int scheduled, requestedReply;
+    private final boolean comebacks = ru.minemod.rapbattle.RapSettings.battleOptions().comebacks();
     private int announced;
     private int vocalBar = -1;
     private int vocalWord = -1;
@@ -56,7 +57,7 @@ final class BattleScreen extends Screen {
         nanosPerBeat = 60_000_000_000.0 / bpm;
         total = BattleTimeline.totalBeats(state.prompts().size());
         music = new BattleRecord(state.track(), bpm);
-        verses = state.mobVerses().stream().map(MobVerse::parse).toList();
+        verses = new ArrayList<>(state.mobVerses().stream().map(MobVerse::parse).toList());
         playback = replay == null ? null : new BattleReplayVoice(replay.audio());
         replayParent = parent;
         replayEnd = replay == null ? 0 : replay.entry().beats();
@@ -73,7 +74,7 @@ final class BattleScreen extends Screen {
             archived = true;
             mic.endTake();
             BattleArchive.save(state, mic.recordings(state.prompts().size()),
-                Math.max(.05, Math.min(total, beat(System.nanoTime()))));
+                Math.max(.05, Math.min(total, beat(System.nanoTime()))), mic.highlight(state.quote(), state.prompts().size()));
         }
         if (!state.phase().equals("live")) {
             music.stop();
@@ -139,6 +140,7 @@ final class BattleScreen extends Screen {
         if (epoch == 0) return;
         double position = beat(now);
         int beat = (int) position;
+        requestReply(beat);
         updateCombo(now, round(beat));
         if (beat >= total) {
             finishTakes();
@@ -158,6 +160,28 @@ final class BattleScreen extends Screen {
             vocalWord = -1;
         }
         if (beat >= first - BattleTimeline.MOB_BEATS && beat < first) voice(position, round, first);
+    }
+
+    private void requestReply(int beat) {
+        if (!comebacks) return;
+        int target = Math.min(verses.size() - 1, 1 + Math.floorDiv(beat - playerStart(1) - 5, BattleTimeline.ROUND_BEATS));
+        if (target <= requestedReply) return;
+        String heard = mic.heardVerse(target);
+        int next = playerStart(target) + BattleTimeline.LIVE_BEATS;
+        if (beat >= next + 9) { requestedReply = target; return; }
+        if (heard.isBlank() && beat < next + 5) return;
+        requestedReply = target;
+        var marks = mic.rhymes(target, System.nanoTime());
+        ru.minemod.rapbattle.OnlineNetwork.toServer(new ru.minemod.rapbattle.Comebacks.Cue(state.battleId(), target, heard, marks.hits()));
+    }
+
+    void reply(ru.minemod.rapbattle.Comebacks.Line reply) {
+        int i = reply.round();
+        if (!comebacks || leaving || sent || i < 1 || i >= verses.size() || i != requestedReply
+                || beat(System.nanoTime()) >= playerStart(i + 1) - 4) return;
+        String verse = ru.minemod.rapbattle.Comebacks.replaceLast(state.mobVerses().get(i), reply.line());
+        verses.set(i, MobVerse.parse(verse));
+        ru.minemod.rapbattle.OnlineNetwork.toServer(new ru.minemod.rapbattle.Comebacks.Played(state.battleId(), i));
     }
 
     private void tickReplay(long now) {
@@ -184,6 +208,8 @@ final class BattleScreen extends Screen {
     }
 
     private void bossAccent(int beat, int round) {
+        int turnBeat = beat - playerStart(round);
+        music.duck(ru.minemod.rapbattle.BossRhythm.silent(state.boss(), round, turnBeat));
         if (!state.boss().isEmpty() && beat >= BattleTimeline.COUNT_IN && announced != round) {
             announced = round;
             effects.bossRound(minecraft, state.boss(), round);
@@ -230,7 +256,7 @@ final class BattleScreen extends Screen {
         for (int i = 1; i <= state.prompts().size(); i++) {
             var take = mic.result(i).getNow(null);
             if (take == null) return;
-            takes.add(new BattleNetwork.Take(take.transcript(), take.voice(), take.rhythm(), take.rhymeHits()));
+            takes.add(new BattleNetwork.Take(take.transcript(), take.voice(), take.rhythm(), take.rhymeHits(), mic.beatMask(i)));
         }
         sent = true;
         mic.close();
@@ -265,7 +291,26 @@ final class BattleScreen extends Screen {
         hud.render(g, minecraft, width, height, state, stage, position, remaining, bpm,
             Math.round(visibleCold), live ? mic.levels() : null, music.credit(), status, verses,
             effects.seconds(now), effects.drumPulse(now), combo, playback != null);
+        if (!state.boss().isEmpty() && (stage.equals("MOB") || live))
+            bossCue(g, round, position - start, playback == null ? mic.beatMask(round) : 0);
         super.render(g, mouseX, mouseY, delta);
+    }
+
+    private void bossCue(GuiGraphics g, int round, double pos, int mask) {
+        boolean dragon = state.boss().equals("dragon");
+        int targets = ru.minemod.rapbattle.BossRhythm.targets(state.boss(), round);
+        int step = (int)Math.floor(pos);
+        String hint = dragon ? "Кристаллы · акцент на сиреневых долях"
+            : ru.minemod.rapbattle.BossRhythm.silent("wither", round, step) ? "Тишина · держи темп" : "Иссушитель · поймай возврат бита";
+        int x = width / 2 - 48, y = 10;
+        g.fill(x - 64, 0, x + 160, 20, 0xdf17101e);
+        g.drawCenteredString(font, hint, width / 2, 1, dragon ? 0xffe6bcff : 0xffb6ffda);
+        for (int i = 0; i < 16; i++) {
+            boolean target = (targets & 1 << i) != 0;
+            int color = target ? (mask & 1 << i) != 0 ? 0xff67ffc4 : 0xffc68aff : 0xff59616d;
+            g.fill(x + 6*i, y + (target ? 1 : 3), x + 6*i + 4, y + 6, color);
+            if (i == step) g.fill(x + 6*i, y + 7, x + 6*i + 4, y + 9, -1);
+        }
     }
 
     @Override public boolean keyPressed(int key, int scanCode, int modifiers) {

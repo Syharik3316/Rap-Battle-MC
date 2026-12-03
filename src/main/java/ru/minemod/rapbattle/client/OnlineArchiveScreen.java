@@ -66,9 +66,19 @@ final class OnlineArchiveScreen extends Screen {
                             + e.host()
                             + " × "
                             + e.guest();
+            int punch = e.punchTurn();
+            int rowWidth = punch < 0 ? w : w - 67;
+            if (punch >= 0) addRenderableWidget(Button.builder(Component.literal("Панч ▶"), button ->
+                minecraft.setScreen(new PunchScreen(this, e.quote(), e.id(), () -> {
+                    byte[] wave = OnlineArchive.open(dir,e.id()).waves().get(punch);
+                    try (var in = javax.sound.sampled.AudioSystem.getAudioInputStream(new java.io.ByteArrayInputStream(wave))) {
+                        byte[] pcm = in.readAllBytes();
+                        return PunchClip.mix(pcm,new PunchClip.Cut(punch,0,pcm.length/2),e.options().track(),e.bpm(),4+16*punch,"");
+                    }
+                }))).bounds(x+w-63,28+i*22,63,20).build());
             addRenderableWidget(
                     Button.builder(
-                                    Component.literal(font.plainSubstrByWidth(label, w - 10)),
+                                    Component.literal(font.plainSubstrByWidth(label, rowWidth - 10)),
                                     b -> {
                                         status = "Загружаем голоса…";
                                         CompletableFuture.supplyAsync(
@@ -102,7 +112,7 @@ final class OnlineArchiveScreen extends Screen {
                                                                             }
                                                                         }));
                                     })
-                            .bounds(x, 28 + i * 22, w, 20)
+                            .bounds(x, 28 + i * 22, rowWidth, 20)
                             .build());
         }
         addRenderableWidget(

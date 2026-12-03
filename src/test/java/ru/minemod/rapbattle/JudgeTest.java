@@ -41,6 +41,23 @@ public final class JudgeTest {
                 && JudgeProfile.Mode.ACCURATE.timeout(1) == 110, "Keep the original single-round budgets.");
             require(JudgeProfile.Mode.FAST.timeout(5) == 90 && JudgeProfile.Mode.BALANCED.timeout(5) == 150
                 && JudgeProfile.Mode.ACCURATE.timeout(5) == 230, "Allow extra processing time for each additional round.");
+            var opts = RapSettings.battleOptions();
+            require(opts.comebacks(), "Comebacks default on when loading an existing profile.");
+            RapSettings.saveBattleOptions(new RapSettings.BattleOptions(opts.freestyle(),opts.recording(),false,opts.easy(),opts.medium(),opts.hard()));
+            RapSettings.load(temp);
+            require(!RapSettings.battleOptions().comebacks(), "The reply toggle survives reload.");
+            String baseVerse = "один\nдва\nтри\nчетыре";
+            String fallback = Comebacks.fallback(new Comebacks.Cue(java.util.UUID.randomUUID(),1,"почини фитиль",2));
+            require(fallback.contains("фитиль") && Comebacks.clean("{}",fallback).equals(fallback)
+                && Comebacks.replaceLast(baseVerse,fallback).equals("один\nдва\nтри\n"+fallback), "Only the last line becomes a verified reply.");
+            for (int round = 1; round <= 5; round++) {
+                int mask = BossRhythm.targets("dragon",round);
+                require(Integer.bitCount(mask) == 4 && BossRhythm.bonus("dragon",round,mask) == 12
+                    && BossRhythm.bonus("dragon",round,~mask) == 0, "Only crystal accents count.");
+                int back = Integer.numberOfTrailingZeros(BossRhythm.targets("wither",round));
+                require(BossRhythm.silent("wither",round,back-1) && !BossRhythm.silent("wither",round,back), "Return beat is audible.");
+            }
+            require(MobBoasts.line("minecraft:iron_golem","Голем").contains("Мак"), "Golem remembers the poppy.");
             verifyLlmRequests();
             verifyLongFreestyle();
 

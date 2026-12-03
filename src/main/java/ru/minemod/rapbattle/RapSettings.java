@@ -94,7 +94,7 @@ public final class RapSettings {
         write(edited);
     }
 
-    public record BattleOptions(boolean freestyle, boolean recording, String easy, String medium, String hard) {
+    public record BattleOptions(boolean freestyle, boolean recording, boolean comebacks, String easy, String medium, String hard) {
         public String track(int tier) {
             return switch (tier) { case 1 -> easy; case 2 -> medium; default -> hard; };
         }
@@ -104,6 +104,7 @@ public final class RapSettings {
         Properties snapshot = values;
         return new BattleOptions(Boolean.parseBoolean(snapshot.getProperty("battle.freestyle", "false")),
             Boolean.parseBoolean(snapshot.getProperty("battle.recording", "false")),
+            Boolean.parseBoolean(snapshot.getProperty("battle.comebacks", "true")),
             snapshot.getProperty("battle.track.1", ""), snapshot.getProperty("battle.track.2", ""),
             snapshot.getProperty("battle.track.3", ""));
     }
@@ -111,6 +112,7 @@ public final class RapSettings {
     public static synchronized void saveBattleOptions(BattleOptions options) throws IOException {
         var edited = new Properties();
         edited.putAll(values);
+        edited.setProperty("battle.comebacks", Boolean.toString(options.comebacks()));
         edited.setProperty("battle.freestyle", Boolean.toString(options.freestyle()));
         edited.setProperty("battle.recording", Boolean.toString(options.recording()));
         for (int tier = 1; tier <= 3; tier++) edited.setProperty("battle.track." + tier, options.track(tier));
