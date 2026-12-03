@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.minemod.rapbattle'
-version = '2.2.5'
+version = '2.2.6'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 minecraft {
@@ -40,34 +40,22 @@ def prepareMusic = tasks.register('prepareMusic', Exec) {
     onlyIf { !providers.gradleProperty('beatPack').isPresent() }
     commandLine 'python', 'tools/install_fideolab.py', musicProfile
 }
-def clientJar = tasks.register('clientJar', Jar) {
-    dependsOn 'reobfJar', prepareMusic
-    doFirst {
-        def catalog = new groovy.json.JsonSlurper().parse(file('src/main/resources/rapbattle/tracks.json'))
-        new java.util.zip.ZipFile(musicPack).withCloseable { pack ->
-            catalog.each { track ->
-                if (!pack.getEntry("assets/rapbattle/sounds/stage/${track.id}.ogg"))
-                    throw new GradleException("Missing beat ${track.id} in ${musicPack}")
-            }
-        }
-    }
-    archiveBaseName = 'rapbattle-client'
+def compactPack = layout.buildDirectory.file('intermediates/compact-fideolab/FIDEOLAB-RapBattle.zip')
+def compactMusic = tasks.register('compactMusic', Exec) {
+    dependsOn prepareMusic
+    inputs.files(musicPack, 'tools/compact_fideolab.py', 'tools/install_fideolab.py',
+        'src/main/resources/rapbattle/tracks.json')
+    outputs.file(compactPack)
+    commandLine 'python', 'tools/compact_fideolab.py', musicPack, compactPack.get().asFile
+}
+def universalJar = tasks.register('universalJar', Jar) {
+    dependsOn 'reobfJar', compactMusic
+    archiveBaseName = 'rapbattle'
     from({ zipTree(tasks.jar.archiveFile.get().asFile) }) { exclude 'META-INF/MANIFEST.MF' }
-    from({ zipTree(musicPack) }) { include 'assets/rapbattle/**' }
+    from({ zipTree(compactPack.get().asFile) }) { include 'assets/rapbattle/**' }
     manifest.attributes('MixinConfigs': 'rapbattle.mixins.json')
 }
-def serverJar = tasks.register('serverJar', Jar) {
-    dependsOn 'reobfJar'
-    archiveBaseName = 'rapbattle-server'
-    from({ zipTree(tasks.jar.archiveFile.get().asFile) }) {
-        exclude 'META-INF/MANIFEST.MF', 'rapbattle.mixins.json'
-        exclude 'ru/minemod/rapbattle/client/**'
-        exclude 'ru/minemod/rapbattle/mixin/ClientLevelMixin*', 'ru/minemod/rapbattle/mixin/GameRendererMixin*'
-    }
-    from('src/server/resources')
-    manifest.attributes('MixinConfigs': 'rapbattle.mixins.json')
-}
-assemble.dependsOn(clientJar, serverJar)
+assemble.dependsOn(universalJar)
 
 ['client.VoiceMeterTest', 'client.VoiceInputTest', 'client.MobVerseTest', 'RhymeDeckTest', 'JudgeTest', 'OnlineDuelTest'].each { testClass ->
     def verify = tasks.register("run${testClass.tokenize('.').last()}", JavaExec) {

@@ -18,6 +18,17 @@ import zipfile
 
 TRACKS = json.loads((Path(__file__).resolve().parents[1] / "src/main/resources/rapbattle/tracks.json").read_text("utf-8"))
 PACK = "FIDEOLAB-RapBattle.zip"
+MAX_BATTLE_BEATS = 4 + 5 * (16 + 16)  # Count-in and five complete rounds in BattleTimeline.
+
+
+def find_ffmpeg():
+    if ffmpeg := shutil.which("ffmpeg"):
+        return ffmpeg
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except (ImportError, RuntimeError) as error:
+        raise ValueError("Install FFmpeg or specify --ffmpeg with the executable path.") from error
 
 
 def enable_pack(profile):
@@ -59,12 +70,13 @@ def prepare_track(cache, ffmpeg, route, track):
         filters = ["aresample=44100"]
         if start < 0:
             filters.append(f"adelay={round(-start * 1000)}:all=1")
-        if length < 41 * bar + .1:
+        required = MAX_BATTLE_BEATS * 60 / bpm + .1
+        if length < required:
             # Repeat whole bars after the count-in and leave the outro intact.
             bars = math.floor((length - .1) / bar) - 1
             if bars < 1:
                 raise ValueError(f"Recording too short: {url}")
-            loops = math.ceil((41 * bar + .1 - length) / (bars * bar))
+            loops = math.ceil((required - length) / (bars * bar))
             filters.append(f"aloop=loop={loops}:size={round(44100 * bars * bar)}:start={round(44100 * bar)}")
         pending = out.with_suffix(".part.ogg")
         subprocess.run([ffmpeg, "-nostdin", "-y", "-v", "error", "-ss", str(max(0, start)),
@@ -78,15 +90,12 @@ def prepare_track(cache, ffmpeg, route, track):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", type=Path, help="Game directory of the Rap Battle installation")
-    parser.add_argument("--ffmpeg", default=shutil.which("ffmpeg"))
+    parser.add_argument("--ffmpeg")
     args = parser.parse_args()
-    ffmpeg = args.ffmpeg
-    if not ffmpeg:
-        try:
-            import imageio_ffmpeg
-            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-        except ImportError:
-            parser.error("Install ffmpeg or specify --ffmpeg with the executable path.")
+    try:
+        ffmpeg = args.ffmpeg or find_ffmpeg()
+    except ValueError as error:
+        parser.error(str(error))
     pack_dir = args.profile / "resourcepacks"
     pack_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=pack_dir) as work:
