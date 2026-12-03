@@ -237,6 +237,9 @@ public final class OnlineDuels {
         var one = new ArrayList<BattleNetwork.Take>();
         var two = new ArrayList<BattleNetwork.Take>();
         var access = RapSettings.judgeAccess();
+        var trace = new JudgeTrace(m.id, "дуэль");
+        trace.info("После последнего такта прошло " + (System.nanoTime() - m.turnStart(m.words.length)) / 1_000_000L
+                + " мс; ответов распознавателя " + Arrays.stream(m.words).filter(Objects::nonNull).count() + "/" + m.words.length);
         CompletableFuture.supplyAsync(
                         () -> {
                             for (int i = 0; i < audio.length; i++) {
@@ -251,7 +254,10 @@ public final class OnlineDuels {
                             }
                             return true;
                         })
-                .thenCompose(done -> BattleJudge.duel(access, one, two))
+                .thenCompose(done -> {
+                    trace.info("Анализ звука обоих игроков завершён");
+                    return BattleJudge.duel(trace, access, one, two);
+                })
                 .whenComplete(
                         (result, error) ->
                                 m.p[0].server.execute(

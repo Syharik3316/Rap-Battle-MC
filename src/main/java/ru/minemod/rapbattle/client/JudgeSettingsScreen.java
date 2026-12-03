@@ -219,12 +219,12 @@ public final class JudgeSettingsScreen extends Screen {
             return;
         }
         if (serverAdmin) {
-            error = "Сервер проверяет подключение…";
+            error = "Сервер ждёт вердикт по тестовому куплету…";
             ru.minemod.rapbattle.OnlineNetwork.toServer(new ru.minemod.rapbattle.OnlineNetwork.AdminEdit(profile,draft.key().strip(),true));
             return;
         }
         button.active = false;
-        error = "Подключаемся к модели…";
+        error = "Ждём вердикт по тестовому куплету…";
         BattleJudge.testConnection(profile, draft.key().strip()).thenAccept(result -> minecraft.execute(() -> {
             error = result;
             button.active = true;
@@ -240,12 +240,8 @@ public final class JudgeSettingsScreen extends Screen {
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         renderBackground(graphics);
         graphics.drawCenteredString(font, title, width / 2, top + 3, 0xffffe39a);
-        String details = switch (mode) {
-            case FAST -> "До 15 с · короткий ответ модели";
-            case BALANCED -> "До 35 с · ритм, рифмы и панчи";
-            case ACCURATE -> "До 55 с · сравнение по раундам";
-            case RULES -> "Ритм, рифмы и повторы · без запросов к LLM";
-        };
+        String details = mode == Mode.RULES ? "Ритм и рифмы · без запросов к LLM"
+            : "Лимит на 1 раунд · " + mode.timeout(1) + " с";
         label(graphics, details, service.getX(), top + 49, 0xff9fddf6);
         label(graphics, "URL обработчика", left, top + 67, 0xffe6edf7);
         label(graphics, "Имя модели", left, top + 101, 0xffe6edf7);
@@ -255,7 +251,7 @@ public final class JudgeSettingsScreen extends Screen {
         String hint = serverAdmin ? "Общие настройки для всех дуэлей сервера." : remote ? "Серверный судья: /rapbattle judge (оператор)."
             : "Настройки применятся в следующем баттле.";
         label(graphics, error.isEmpty() ? hint : error, left, top + 168,
-            error.startsWith("Модель ответила") ? 0xffa6ff82 : error.isEmpty() ? 0xffbfcbdd : 0xffff958f);
+            error.startsWith("Вердикт получен") ? 0xffa6ff82 : error.isEmpty() ? 0xffbfcbdd : 0xffff958f);
         super.render(graphics, mouseX, mouseY, delta);
     }
 

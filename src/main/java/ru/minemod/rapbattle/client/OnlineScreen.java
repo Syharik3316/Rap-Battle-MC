@@ -92,7 +92,7 @@ final class OnlineScreen extends TrackMenuScreen {
                             (start, offset, bytes) -> {
                                 if (start == takeEpoch && takeTurn >= 0)
                                     OnlineNetwork.toServer(new Sound(id, takeTurn, offset, bytes));
-                            });
+                            }, false, new ru.minemod.rapbattle.JudgeTrace(id, "микрофон дуэли"));
             mic.prepare();
         }
     }

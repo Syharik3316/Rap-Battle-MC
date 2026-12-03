@@ -15,7 +15,7 @@ import ru.minemod.rapbattle.BattleTimeline;
 final class BattleScreen extends Screen {
     private BattleNetwork.State state;
     private final BattleRecord music;
-    private final VoiceInput mic = new VoiceInput();
+    private final VoiceInput mic;
     private final StageEffects effects = new StageEffects();
     private final LiveStage hud = new LiveStage();
     private final List<MobVerse> verses;
@@ -53,6 +53,7 @@ final class BattleScreen extends Screen {
     BattleScreen(BattleNetwork.State state, BattleArchive.Replay replay, Screen parent) {
         super(Component.literal("Моб на бите"));
         this.state = state;
+        mic = new VoiceInput(null, false, new ru.minemod.rapbattle.JudgeTrace(state.battleId(), "микрофон"));
         bpm = state.bpm();
         nanosPerBeat = 60_000_000_000.0 / bpm;
         total = BattleTimeline.totalBeats(state.prompts().size());
@@ -280,6 +281,8 @@ final class BattleScreen extends Screen {
         String status = leaving ? "Выход со сцены…" : mic.status();
         if (playback != null) status = "Повтор баттла";
         if (ended() || sent) status = "";
+        if (stage.equals("LLM")) status = "Ждём ответ модели · " + (int) effects.seconds(now) + " с";
+        else if (stage.equals("MIX")) status = "Распознавание · " + Math.max(0, (int) ((now - epoch - total * nanosPerBeat) / 1e9)) + " с";
         else if (status.equals("Микрофон включён") && !stage.equals("LIVE")) status = "Микрофон ждёт твоего хода";
         boolean live = stage.equals("LIVE");
         int targetCold = mic.cold(live ? round : round - 1, now);

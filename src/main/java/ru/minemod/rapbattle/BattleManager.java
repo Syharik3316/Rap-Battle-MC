@@ -273,7 +273,7 @@ public final class BattleManager {
         var access = RapSettings.judgeAccess();
         var job = access.profile().mode() == JudgeProfile.Mode.RULES || cue.heard().isBlank()
             ? java.util.concurrent.CompletableFuture.completedFuture(fallback)
-            : BattleJudge.comeback(access, d.mobName, cue.heard(), Math.min(deadline, now + 7 * SECOND))
+            : BattleJudge.comeback(new JudgeTrace(d.id, "ответка " + round), access, d.mobName, cue.heard(), Math.min(deadline, now + 7 * SECOND))
                 .handle((line,error) -> error == null ? Comebacks.clean(line, fallback) : fallback);
         job.thenAccept(line -> player.server.execute(() -> {
             if (PLAYERS.get(player.getUUID()) != d || d.judging || d.requestedRound != round
@@ -316,11 +316,14 @@ public final class BattleManager {
             .average().orElse(0));
         var access = RapSettings.judgeAccess();
         boolean llmRequested = BattleJudge.usesLlm(access.profile(), cleaned);
+        var trace = new JudgeTrace(id, "моб");
+        trace.info("Куплеты на сервере через " + Math.max(0, (now - duel.songEnds) / 1_000_000L)
+            + " мс после бита; с текстом " + cleaned.stream().filter(t -> !t.transcript().isBlank()).count() + "/" + cleaned.size());
         duel.judging = true;
         duel.deadline = now + (access.profile().mode().timeout(cleaned.size()) + 20L) * SECOND;
-        duel.revealAt = llmRequested ? now + 2_400_000_000L : now;
+        duel.revealAt = llmRequested ? now + 600_000_000L : now;
         duel.send(llmRequested ? "llm_wait" : "judging", "", "");
-        BattleJudge.judge(access, duel.mobName, duel.prompts, duel.verses, duel.playerRhymes, cleaned)
+        BattleJudge.judge(trace, access, duel.mobName, duel.prompts, duel.verses, duel.playerRhymes, cleaned)
             .whenComplete((verdict, error) -> server.execute(() -> {
                 if (PLAYERS.get(sender.getUUID()) != duel) return;
                 if (error != null || verdict == null) {

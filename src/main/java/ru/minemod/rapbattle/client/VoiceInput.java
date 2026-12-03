@@ -38,12 +38,15 @@ public final class VoiceInput implements AutoCloseable {
     private final Monitor monitor;
     public VoiceInput() { this(null); }
     VoiceInput(Monitor monitor) { this(monitor, false); }
-    VoiceInput(Monitor monitor, boolean practice) {
+    VoiceInput(Monitor monitor, boolean practice) { this(monitor, practice, null); }
+    VoiceInput(Monitor monitor, boolean practice, ru.minemod.rapbattle.JudgeTrace trace) {
         this.monitor = monitor;
         this.practice = practice;
+        this.trace = trace;
         recording = !practice && RapSettings.battleOptions().recording();
     }
     private final boolean recording, practice;
+    private final ru.minemod.rapbattle.JudgeTrace trace;
     private static final AudioFormat FORMAT = new AudioFormat(VoiceMeter.RATE, 16, 1, true, false);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
     public record TakeResult(String transcript, int voice, int rhythm, int rhymeHits) {}
@@ -67,6 +70,7 @@ public final class VoiceInput implements AutoCloseable {
     private volatile String micStatus = "Микрофон готовится";
 
     private final class Take {
+        final int round;
         final long start;
         final long end;
         final VoiceMeter meter;
@@ -81,7 +85,8 @@ public final class VoiceInput implements AutoCloseable {
         boolean captionsRequested;
         long nextPreview;
         String partialVerse = "";
-        Take(long start, long end, int bpm) {
+        Take(int round, long start, long end, int bpm) {
+            this.round = round;
             this.start = start;
             this.end = end;
             meter = new VoiceMeter(start, end, bpm);
@@ -120,7 +125,7 @@ public final class VoiceInput implements AutoCloseable {
     public synchronized void startTake(int round, long startNano, long endNano, int bpm) {
         if (closed || takes.containsKey(round)) return;
         endTake();
-        Take take = new Take(startNano, endNano, bpm);
+        Take take = new Take(round, startNano, endNano, bpm);
         current = take;
         takes.put(round, take);
         prepare();
@@ -197,26 +202,38 @@ public final class VoiceInput implements AutoCloseable {
         TakeResult fallback = t.acoustic(t.end);
         if (recording && t.pcm != null) t.recorded = t.pcm.toByteArray();
         if (closed || !t.transcribe || t.pcm == null || !t.meter.canTranscribe()) {
+            if (trace != null) trace.info("Выход " + t.round + ": " + (!t.transcribe ? "распознавание выключено" : "недостаточно голоса для распознавания"));
             t.pcm = null;
             t.result.complete(fallback);
             return;
         }
         byte[] pcm = t.pcm.toByteArray();
         t.pcm = null;
+        long start = System.nanoTime();
+        if (trace != null) trace.info("Выход " + t.round + ": распознавание " + (t.local ? "whisper.cpp" : "API"));
         Future<?> job = recognizers.submit(() -> {
             try {
                 byte[] wav = wave(pcm);
                 String verse = clean(t.local ? local(wav, false, recording ? t.spans : null) : api(wav, recording ? t.spans : null));
-                t.result.complete(new TakeResult(verse, fallback.voice, fallback.rhythm, fallback.rhymeHits));
+                if (t.result.complete(new TakeResult(verse, fallback.voice, fallback.rhythm, fallback.rhymeHits)) && trace != null)
+                    trace.info("Выход " + t.round + ": распознан за " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                        + " мс, символов " + verse.length());
             } catch (Exception error) {
                 if (!closed && micStatus.equals("Микрофон включён")) {
                     micStatus = "Подача учтена · распознавание недоступно";
                 }
-                t.result.complete(fallback);
+                if (t.result.complete(fallback) && trace != null) {
+                    String status = error instanceof IOException && String.valueOf(error.getMessage()).matches("HTTP [0-9]{3}")
+                        ? error.getMessage() : error.getClass().getSimpleName();
+                    trace.info("Выход " + t.round + ": распознавание завершилось ошибкой " + status + ", учтена подача");
+                }
             }
         });
         CompletableFuture.delayedExecutor(30, TimeUnit.SECONDS).execute(() -> {
-            if (t.result.complete(fallback)) job.cancel(true);
+            if (t.result.complete(fallback)) {
+                if (trace != null) trace.info("Выход " + t.round + ": распознавание превысило 30 с, учтена подача");
+                job.cancel(true);
+            }
         });
     }
 

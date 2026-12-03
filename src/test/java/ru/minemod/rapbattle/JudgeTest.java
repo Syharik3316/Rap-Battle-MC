@@ -60,6 +60,7 @@ public final class JudgeTest {
             require(MobBoasts.line("minecraft:iron_golem","Голем").contains("Мак"), "Golem remembers the poppy.");
             verifyLlmRequests();
             verifyLongFreestyle();
+            verifyTimedProbe();
 
             for (String line : List.of("е е коса коса", "коса скала зола гитара коса скала зола гитара коса скала зола гитара",
                     "снежок порог вокзал металл")) {
@@ -186,6 +187,50 @@ public final class JudgeTest {
                 require(turns.size() == 5 && turns.get(4).getAsJsonObject().get("player").getAsString().equals(takes.get(4).transcript()),
                     "The final verse of each player reaches the judge.");
             }
+        } finally {
+            fixture.stop(0);
+        }
+    }
+
+    private static void verifyTimedProbe() throws Exception {
+        var fixture = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var requests = new java.util.concurrent.CopyOnWriteArrayList<com.google.gson.JsonObject>();
+        String valid = "{\"choices\":[{\"message\":{\"content\":\"{\\\"winner\\\":\\\"player\\\",\\\"reason\\\":\\\"Бис!\\\"}\"}}]}";
+        var response = new java.util.concurrent.atomic.AtomicReference<>(valid);
+        fixture.createContext("/", exchange -> {
+            try (exchange) {
+                var input = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                var payload = com.google.gson.JsonParser.parseString(input).getAsJsonObject();
+                requests.add(payload);
+                boolean reject = payload.has("reasoning_effort");
+                byte[] bytes = (reject ? "{\"error\":\"unsupported parameter reasoning_effort\"}" : response.get())
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(reject ? 422 : 200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        fixture.start();
+        try {
+            String url = "http://127.0.0.1:" + fixture.getAddress().getPort();
+            for (var mode : List.of(JudgeProfile.Mode.FAST, JudgeProfile.Mode.ACCURATE)) {
+                var profile = new JudgeProfile(mode, JudgeProfile.Connection.OPENAI, url,
+                    "deepseek-v4-fixture", "", JudgeProfile.Criticism.HARD);
+                requests.clear();
+                require(BattleJudge.testConnection(profile, "").join().startsWith("Вердикт получен за "), "A valid test verdict reports its elapsed time.");
+                if (mode == JudgeProfile.Mode.FAST) {
+                    require(requests.size() == 2 && requests.get(0).get("reasoning_effort").getAsString().equals("none")
+                        && !requests.get(1).has("reasoning_effort"), "Retry unsupported fast reasoning control once.");
+                } else require(requests.size() == 1 && !requests.get(0).has("reasoning_effort"), "Preserve accurate mode reasoning.");
+                require(userData(requests.get(0)).getAsJsonArray("раунды").size() == 1, "Probe the same one-round verdict format as a match.");
+            }
+            var other = new JudgeProfile(JudgeProfile.Mode.FAST, JudgeProfile.Connection.OPENAI, url,
+                "other", "", JudgeProfile.Criticism.STANDARD);
+            response.set("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}");
+            requests.clear();
+            require(BattleJudge.testConnection(other, "").join().startsWith("Ошибка") && requests.size() == 1,
+                "HTTP 200 and a plain OK do not pass the judge test; no DeepSeek parameters for other models.");
+            response.set("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":null}}]}");
+            require(BattleJudge.testConnection(other, "").join().contains("лимит токенов"), "Explain exhausted reasoning budgets.");
         } finally {
             fixture.stop(0);
         }
