@@ -141,19 +141,21 @@ final class LiveStage {
                     step <= round ? shade : 0xa3332f43);
             }
         }
-        if (ended) outcomeParticles(g, width, height, stageSeconds, won, s.cold());
         pill(g, f, info, headCenter, headY - 14, width - 16, MUTED);
 
         if (ended) {
+            int aura = BattleTimeline.frostAuraDegrees(won, s.cold());
+            outcomeParticles(g, width, height, stageSeconds, won, -aura);
             float reveal = (float) Math.max(0, 1 - stageSeconds * 2.6);
             centerTitle(g, f, stopped ? "БАТТЛ ПРЕРВАН" : won ? "ТВОЯ ПОБЕДА!" : "ПОБЕДА · " + artist.toUpperCase(Locale.ROOT),
                     headCenter, headY + 2, width - 14, 2.12f + reveal * .24f, accent);
             if (!s.judgeName().isBlank()) pill(g, f, "Судья · " + s.judgeName(), headCenter, headY + 29, width - 22, CREAM);
             if (s.cold() >= 0) {
-                boolean icy = BattleTimeline.degrees(s.cold()) <= -15;
-                pill(g, f, (icy ? "Морозная аура " : "Подача ") + temperature(s.cold()), headCenter,
+                boolean icy = aura < 0;
+                String result = icy ? "Морозная аура " + temperature(s.cold()) : "Подача · " + s.cold() + "/100";
+                pill(g, f, result, headCenter,
                         headY + 45, width - 22, icy ? ICE : ORANGE);
-                drawThermometer(g, f, width - 29, headY + 41, 32, s.cold(), true, reveal);
+                if (icy) drawThermometer(g, f, width - 29, headY + 41, 32, s.cold(), true, reveal);
             }
             if (s.wins() >= s.goal()) {
                 pill(g, f, "Мастерство получено · " + species, headCenter, headY + 61, width - 22, GOLD);
@@ -487,8 +489,7 @@ final class LiveStage {
         pill(g, f, "Рифмы · панчи · подача", x, y + 36, width - 18, MUTED);
     }
 
-    private static void outcomeParticles(GuiGraphics g, int w, int h, double seconds, boolean won, int cold) {
-        int frost = cold < 0 ? 0 : -BattleTimeline.degrees(cold);
+    private static void outcomeParticles(GuiGraphics g, int w, int h, double seconds, boolean won, int frost) {
         if (frost >= 15) {
             int count = 8 + frost / 2;
             for (int i = 0; i < count; i++) {

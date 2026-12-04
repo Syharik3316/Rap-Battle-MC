@@ -369,7 +369,7 @@ public final class BattleManager {
             BattleMastery.recordWin(duel.player, duel.mob, ++duel.wins);
             BattleAdvancements.win(duel.player, duel.mob.getType(), duel.wins);
             if (duel.freestyle) BattleAdvancements.award(duel.player, "freestyle");
-            if (BattleTimeline.degrees(duel.cold) <= -30) BattleAdvancements.award(duel.player, "deep_freeze");
+            if (BattleTimeline.frostAuraDegrees(won, duel.cold) <= -30) BattleAdvancements.award(duel.player, "deep_freeze");
             defeat(duel.player, duel.mob);
         } else if (!duel.player.isCreative()) {
             float health = duel.player.getHealth();

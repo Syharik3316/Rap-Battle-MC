@@ -23,13 +23,14 @@ final class BattleWorldEffects {
             level.sendParticles(ParticleTypes.FIREWORK, mob.getX(), y, mob.getZ(), 28, .5, .45, .5, .22);
             level.sendParticles(ParticleTypes.END_ROD, mob.getX(), y, mob.getZ(), 14, .8, .45, .8, .14);
         } else {
+            FROST.remove(player.getUUID());
             level.sendParticles(ParticleTypes.LARGE_SMOKE, player.getX(), player.getY(.55), player.getZ(),
                 16, .6, .35, .6, .04);
             level.sendParticles(ParticleTypes.ASH, player.getX(), player.getY(.9), player.getZ(),
                 18, .8, .5, .8, .06);
         }
-        int degrees = BattleTimeline.degrees(cold);
-        if (degrees > -15) return;
+        int degrees = BattleTimeline.frostAuraDegrees(won, cold);
+        if (degrees == 0) return;
         int strength = 1 + (-degrees - 15) / 15;
         // Vanilla's temporary ice obeys Forge's block-placement event and normal melting.
         FrostWalkerEnchantment.onEntityMoved(player, level, player.blockPosition(), strength - 1);

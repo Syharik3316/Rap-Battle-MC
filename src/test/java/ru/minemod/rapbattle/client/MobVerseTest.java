@@ -42,6 +42,9 @@ public final class MobVerseTest {
             && TrackMenuScreen.searchTracks(2, "no-such-song-314159").isEmpty(), "Search titles and handle empty results.");
         require(BattleTimeline.degrees(0) == 30 && BattleTimeline.degrees(50) == -15
             && BattleTimeline.degrees(100) == -60, "Hot, frost threshold, and cold match the thermometer scale.");
+        require(BattleTimeline.frostAuraDegrees(false, 84) == 0 && BattleTimeline.frostAuraDegrees(false, 100) == 0
+            && BattleTimeline.frostAuraDegrees(true, 49) == 0 && BattleTimeline.frostAuraDegrees(true, 50) == -15
+            && BattleTimeline.frostAuraDegrees(true, 84) == -46, "Only winners at the frost threshold earn their aura.");
         System.out.println("Word timing, tier track rotation, and frost threshold passed.");
     }
 

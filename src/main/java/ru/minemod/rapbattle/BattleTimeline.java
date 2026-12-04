@@ -94,4 +94,9 @@ public final class BattleTimeline {
     public static int degrees(int cold) {
         return Math.round(30 - .9f * Math.max(0, Math.min(100, cold)));
     }
+
+    public static int frostAuraDegrees(boolean won, int delivery) {
+        int temperature = degrees(delivery);
+        return won && temperature <= -15 ? temperature : 0;
+    }
 }
