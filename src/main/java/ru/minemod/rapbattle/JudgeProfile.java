@@ -108,6 +108,19 @@ public record JudgeProfile(Mode mode, Connection connection, String endpoint, St
         return uri;
     }
 
+    URI transcriptionAddress() {
+        if (connection != Connection.OPENAI)
+            throw new IllegalArgumentException("Для Whisper выбери OpenAI-совместимый API.");
+        URI chat = address();
+        String path = chat.getRawPath().replaceFirst("/+$", "");
+        String suffix = "/chat/completions";
+        if (!path.endsWith(suffix))
+            throw new IllegalArgumentException("Для Whisper укажи URL API с /v1 или /chat/completions.");
+        return URI.create(chat.getScheme() + "://" + chat.getRawAuthority()
+            + path.substring(0, path.length() - suffix.length()) + "/audio/transcriptions"
+            + (chat.getRawQuery() == null ? "" : "?" + chat.getRawQuery()));
+    }
+
     boolean fastRemote() {
         return mode == Mode.FAST && connection != Connection.LOCAL;
     }

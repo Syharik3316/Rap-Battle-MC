@@ -45,6 +45,7 @@ public final class JudgeSettingsScreen extends Screen {
     private EditBox model;
     private EditBox keyEnv;
     private EditBox key;
+    private EditBox whisper;
     private String error = "";
     private int left;
     private int top;
@@ -81,9 +82,10 @@ public final class JudgeSettingsScreen extends Screen {
 
     @Override protected void init() {
         if (endpoint != null) drafts.put(connection, readDraft());
+        String whisperDraft = whisper == null ? RapSettings.whisperModel() : whisper.getValue();
         panelWidth = Math.min(384, width - 18);
         left = (width - panelWidth) / 2;
-        top = Math.max(2, (height - 233) / 2);
+        top = Math.max(2, (height - 239) / 2);
         int first = Math.min(152, panelWidth / 2);
         int half = (panelWidth - 8) / 2;
         addRenderableWidget(CycleButton.<Mode>builder(value -> Component.literal(value.label()))
@@ -101,16 +103,22 @@ public final class JudgeSettingsScreen extends Screen {
                     drafts.put(connection, readDraft());
                     connection = value;
                     setDraft();
+                    refreshControls();
                     error = "";
                 }));
         criticismButton = addRenderableWidget(CycleButton.<Criticism>builder(value -> Component.literal(value.label()))
             .withValues(Criticism.values()).withInitialValue(criticism)
             .withTooltip(value -> Tooltip.create(Component.literal(value.hint())))
             .create(left, top + 43, first, 20, Component.literal("Критика"), (button, value) -> criticism = value));
-        endpoint = field(left, top + 77, panelWidth, "URL обработчика", 512);
-        model = field(left, top + 111, half, "Имя модели", 128);
-        keyEnv = field(left + half + 8, top + 111, panelWidth - half - 8, "Переменная окружения", 128);
-        key = field(left, top + 145, panelWidth, "Сохранённый API-ключ", 512);
+        endpoint = field(left, top + 73, panelWidth, "URL обработчика", 512);
+        model = field(left, top + 101, half, "Имя модели судьи", 128);
+        keyEnv = field(left + half + 8, top + 101, panelWidth - half - 8, "Переменная окружения", 128);
+        key = field(left, top + 129, panelWidth, "Сохранённый API-ключ", 512);
+        if (!serverAdmin) {
+            whisper = field(left, top + 157, panelWidth, "Модель Whisper через API", 128);
+            whisper.setHint(Component.literal("whisper-large-v3-turbo"));
+            whisper.setValue(whisperDraft);
+        }
         key.setFormatter((text, start) -> FormattedCharSequence.forward("•".repeat(text.length()), Style.EMPTY));
         // An autofilled credential belongs to the saved endpoint, even during an unsaved API test.
         endpoint.setResponder(value -> {
@@ -122,20 +130,20 @@ public final class JudgeSettingsScreen extends Screen {
         setDraft();
         refreshControls();
 
-        int third = (panelWidth - 8) / 3;
+        int third = (panelWidth - 8) / 3, actions = statusY() + 13;
         addRenderableWidget(Button.builder(Component.literal("Сохранить"), button -> save())
-            .bounds(left, top + 182, third, 20).build());
+            .bounds(left, actions, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Тест API"), this::test)
-            .bounds(left + third + 4, top + 182, third, 20).build());
+            .bounds(left + third + 4, actions, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Назад"), button -> onClose())
-            .bounds(left + 2 * (third + 4), top + 182, third, 20).build());
+            .bounds(left + 2 * (third + 4), actions, third, 20).build());
         var commands = minecraft.getConnection() == null ? null : minecraft.getConnection().getCommands().getRoot().getChild("rapbattle");
         boolean canAdmin = !serverAdmin && commands != null && commands.getChild("judge") != null;
         int musicWidth = canAdmin ? third : half;
         addRenderableWidget(Button.builder(Component.literal("Музыка и записи"), button ->
-            minecraft.setScreen(new BattleOptionsScreen(this))).bounds(left, top + 209, musicWidth, 20).build());
+            minecraft.setScreen(new BattleOptionsScreen(this))).bounds(left, actions + 23, musicWidth, 20).build());
         if (canAdmin) addRenderableWidget(Button.builder(Component.literal("Судья сервера"), button ->
-            minecraft.getConnection().sendCommand("rapbattle judge")).bounds(left+third+4, top+209, third, 20).build());
+            minecraft.getConnection().sendCommand("rapbattle judge")).bounds(left+third+4, actions + 23, third, 20).build());
         int resetX = canAdmin ? left+2*(third+4) : left+half+8;
         var reset = addRenderableWidget(Button.builder(Component.literal("Сброс побед над мобами…"), button ->
             minecraft.setScreen(new ConfirmScreen(confirmed -> {
@@ -144,7 +152,7 @@ public final class JudgeSettingsScreen extends Screen {
             }, Component.literal("Сбросить победы над всеми мобами?"),
                 Component.literal("Твои счётчики в этом мире вернутся к 0. С мобами снова придётся баттлиться. Достижения и записи сохранятся."),
                 Component.literal("Сбросить победы"), Component.literal("Отмена"))))
-            .bounds(resetX, top + 209, left + panelWidth - resetX, 20).build());
+            .bounds(resetX, actions + 23, left + panelWidth - resetX, 20).build());
         reset.active = minecraft.player != null && minecraft.getConnection() != null
             && BattleNetwork.present(minecraft.getConnection().getConnection());
         if (!reset.active) reset.setTooltip(Tooltip.create(Component.literal("Открой настройки внутри мира.")));
@@ -172,11 +180,17 @@ public final class JudgeSettingsScreen extends Screen {
 
     private void refreshControls() {
         boolean usesLlm = mode != Mode.RULES;
-        service.active = usesLlm;
+        boolean usesVoiceApi = whisper != null && connection == Connection.OPENAI;
+        service.active = usesLlm || !serverAdmin;
         criticismButton.active = usesLlm;
         for (EditBox field : new EditBox[] {endpoint, model, keyEnv, key}) {
-            field.active = usesLlm;
-            field.setEditable(usesLlm);
+            boolean editable = usesLlm || (usesVoiceApi && field != model);
+            field.active = editable;
+            field.setEditable(editable);
+        }
+        if (whisper != null) {
+            whisper.active = usesVoiceApi;
+            whisper.setEditable(usesVoiceApi);
         }
     }
 
@@ -188,7 +202,7 @@ public final class JudgeSettingsScreen extends Screen {
                 ru.minemod.rapbattle.OnlineNetwork.toServer(new ru.minemod.rapbattle.OnlineNetwork.AdminEdit(profile, draft.key().strip(), false));
                 return;
             }
-            RapSettings.saveJudge(profile, draft.key().strip());
+            RapSettings.saveJudge(profile, draft.key().strip(), connection == Connection.OPENAI ? whisper.getValue().strip() : "");
             onClose();
         } catch (IllegalArgumentException invalid) {
             error = invalid.getMessage();
@@ -237,20 +251,24 @@ public final class JudgeSettingsScreen extends Screen {
 
     void serverNotice(String message) { error = message; }
 
+    private int statusY() { return top + (serverAdmin ? 151 : 179); }
+
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         renderBackground(graphics);
         graphics.drawCenteredString(font, title, width / 2, top + 3, 0xffffe39a);
         String details = mode == Mode.RULES ? "Ритм и рифмы · без запросов к LLM"
             : "Лимит на 1 раунд · " + profile(readDraft()).verdictTimeout(1) + " с";
         label(graphics, details, service.getX(), top + 49, 0xff9fddf6);
-        label(graphics, "URL обработчика", left, top + 67, 0xffe6edf7);
-        label(graphics, "Имя модели", left, top + 101, 0xffe6edf7);
-        label(graphics, "Переменная окружения", keyEnv.getX(), top + 101, 0xffe6edf7);
-        label(graphics, serverAdmin ? "Новый ключ · пусто для сохранения прежнего" : "API-ключ · сохраняется на этом компьютере", left, top + 135, 0xffe6edf7);
+        label(graphics, "URL обработчика", left, top + 64, 0xffe6edf7);
+        label(graphics, "Имя модели судьи", left, top + 92, 0xffe6edf7);
+        label(graphics, "Переменная окружения", keyEnv.getX(), top + 92, 0xffe6edf7);
+        label(graphics, serverAdmin ? "Новый ключ · пусто для сохранения прежнего" : "API-ключ · сохраняется на этом компьютере", left, top + 120, 0xffe6edf7);
+        if (!serverAdmin) label(graphics, connection == Connection.OPENAI ? "Модель Whisper · пусто для отключения"
+            : "Модель Whisper · нужен OpenAI-совместимый API", left, top + 148, 0xffe6edf7);
         boolean remote = minecraft.getConnection() != null && !minecraft.hasSingleplayerServer();
         String hint = serverAdmin ? "Общие настройки для всех дуэлей сервера." : remote ? "Серверный судья: /rapbattle judge (оператор)."
             : "Настройки применятся в следующем баттле.";
-        label(graphics, error.isEmpty() ? hint : error, left, top + 168,
+        label(graphics, error.isEmpty() ? hint : error, left, statusY(),
             error.startsWith("Вердикт получен") ? 0xffa6ff82 : error.isEmpty() ? 0xffbfcbdd : 0xffff958f);
         super.render(graphics, mouseX, mouseY, delta);
     }

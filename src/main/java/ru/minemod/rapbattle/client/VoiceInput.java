@@ -7,7 +7,6 @@ import com.google.gson.JsonParser;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -81,6 +80,7 @@ public final class VoiceInput implements AutoCloseable {
         final boolean transcribe;
         boolean sealed;
         final boolean local;
+        final RapSettings.VoiceApi voiceApi;
         final long barNanos;
         boolean captionsRequested;
         long nextPreview;
@@ -90,9 +90,12 @@ public final class VoiceInput implements AutoCloseable {
             this.start = start;
             this.end = end;
             meter = new VoiceMeter(start, end, bpm);
-            transcribe = !practice && transcriptionConfigured();
+            voiceApi = practice ? null : RapSettings.voiceApi();
+            local = !practice && RapSettings.get("voice.mode", "off").equals("local")
+                && !RapSettings.get("voice.executable", "").isEmpty()
+                && !RapSettings.get("voice.modelPath", "").isEmpty();
+            transcribe = local || voiceApi != null;
             if (transcribe || recording) pcm = new ByteArrayOutputStream();
-            local = transcribe && RapSettings.get("voice.mode", "off").equals("local");
             barNanos = 240_000_000_000L / Math.max(1, bpm);
             nextPreview = start + Math.max(TimeUnit.SECONDS.toNanos(2), barNanos);
         }
@@ -101,15 +104,6 @@ public final class VoiceInput implements AutoCloseable {
             VoiceMeter.Score score = meter.score(now);
             return new TakeResult("", score.voice(), score.rhythm(), meter.rhymes(now).hits());
         }
-    }
-
-    private static boolean transcriptionConfigured() {
-        return switch (RapSettings.get("voice.mode", "off")) {
-            case "api" -> !RapSettings.get("voice.endpoint", "").isEmpty();
-            case "local" -> !RapSettings.get("voice.executable", "").isEmpty()
-                    && !RapSettings.get("voice.modelPath", "").isEmpty();
-            default -> false;
-        };
     }
 
     public synchronized void prepare() {
@@ -214,7 +208,7 @@ public final class VoiceInput implements AutoCloseable {
         Future<?> job = recognizers.submit(() -> {
             try {
                 byte[] wav = wave(pcm);
-                String verse = clean(t.local ? local(wav, false, t.spans) : api(wav, t.spans));
+                String verse = clean(t.local ? local(wav, false, t.spans) : api(t.voiceApi, wav, t.spans));
                 if (t.result.complete(new TakeResult(verse, fallback.voice, fallback.rhythm, fallback.rhymeHits)) && trace != null)
                     trace.info("Выход " + t.round + ": распознан за " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
                         + " мс, символов " + verse.length());
@@ -445,22 +439,21 @@ public final class VoiceInput implements AutoCloseable {
         }
     }
 
-    private static String api(byte[] wav, java.util.List<PunchClip.Span> spans) throws Exception {
+    static String api(RapSettings.VoiceApi access, byte[] wav, java.util.List<PunchClip.Span> spans) throws Exception {
         String boundary = UUID.randomUUID().toString();
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        String model = RapSettings.get("voice.model", "whisper-1").replaceAll("[\\r\\n]", "");
+        String model = access.model().replaceAll("[\\r\\n]", "");
         String fields = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"
                 + model + "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nru\r\n--"
                 + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"verse.wav\"\r\n"
                 + "Content-Type: audio/wav\r\n\r\n";
-        body.write(fields.getBytes(StandardCharsets.UTF_8));
-        body.write(wav);
-        body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII));
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(RapSettings.get("voice.endpoint", "")))
+        var body = HttpRequest.BodyPublishers.concat(HttpRequest.BodyPublishers.ofString(fields),
+            HttpRequest.BodyPublishers.ofByteArray(wav),
+            HttpRequest.BodyPublishers.ofString("\r\n--" + boundary + "--\r\n"));
+        HttpRequest.Builder request = HttpRequest.newBuilder(access.endpoint())
                 .header("Content-Type", "multipart/form-data; boundary=" + boundary).timeout(Duration.ofSeconds(28));
-        String key = RapSettings.secret("voice.keyEnv", "RAPBATTLE_VOICE_KEY");
+        String key = access.key();
         if (!key.isEmpty()) request.header("Authorization", "Bearer " + key);
-        HttpResponse<String> reply = HTTP.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(),
+        HttpResponse<String> reply = HTTP.send(request.POST(body).build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (reply.statusCode() / 100 != 2) throw new IOException("HTTP " + reply.statusCode());
         var data = JsonParser.parseString(reply.body()).getAsJsonObject();

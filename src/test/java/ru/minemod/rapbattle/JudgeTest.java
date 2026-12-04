@@ -32,6 +32,16 @@ public final class JudgeTest {
                 "Reload the key only for its saved provider and URL.");
             require(RapSettings.judgeProfile().equals(custom) && RapSettings.get("voice.device", "").equals("Test mic"),
                 "Settings must round trip without dropping the microphone configuration.");
+            var sharedVoice = new JudgeProfile(JudgeProfile.Mode.RULES, JudgeProfile.Connection.OPENAI,
+                "https://example.test/gateway/v1/chat/completions?version=1", "", "", JudgeProfile.Criticism.STANDARD);
+            RapSettings.saveJudge(sharedVoice, "shared-fixture", "whisper-large-v3-turbo");
+            RapSettings.load(temp);
+            var voice = RapSettings.voiceApi();
+            require(voice != null && voice.endpoint().toString().equals("https://example.test/gateway/v1/audio/transcriptions?version=1")
+                && voice.key().equals("shared-fixture") && voice.model().equals("whisper-large-v3-turbo"),
+                "Whisper uses the saved judge host and key even when the rules judge is selected.");
+            RapSettings.saveJudge(sharedVoice, "shared-fixture", "");
+            require(RapSettings.voiceApi() == null, "Clearing the field disables the shared transcription API.");
             RapSettings.saveJudge(new JudgeProfile(JudgeProfile.Mode.RULES, custom.connection(),
                 custom.endpoint(), custom.model(), custom.keyEnv(), JudgeProfile.Criticism.STANDARD), "");
             RapSettings.load(temp);

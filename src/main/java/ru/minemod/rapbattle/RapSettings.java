@@ -18,6 +18,7 @@ public final class RapSettings {
     private static String savedKey = "";
 
     record JudgeAccess(JudgeProfile profile, String key) {}
+    public record VoiceApi(URI endpoint, String model, String key) {}
 
     private static final String DEFAULTS = """
             # В одиночной игре судью можно переключить в настройках мода.
@@ -157,6 +158,30 @@ public final class RapSettings {
         return new JudgeAccess(profile, key);
     }
 
+    public static String whisperModel() {
+        Properties snapshot = values;
+        return "judge-api".equals(snapshot.getProperty("voice.mode", "").strip())
+            ? snapshot.getProperty("voice.judgeModel", "").strip() : "";
+    }
+
+    public static synchronized VoiceApi voiceApi() {
+        try {
+            if (get("voice.mode", "off").equals("judge-api")) {
+                var access = judgeAccess();
+                String model = whisperModel();
+                return model.isBlank() ? null : new VoiceApi(access.profile().transcriptionAddress(), model, access.key());
+            }
+            String endpoint = get("voice.endpoint", "");
+            if (get("voice.mode", "off").equals("api") && !endpoint.isEmpty()) {
+                return new VoiceApi(URI.create(endpoint), get("voice.model", "whisper-1"),
+                    secret("voice.keyEnv", "RAPBATTLE_VOICE_KEY"));
+            }
+        } catch (IllegalArgumentException invalid) {
+            Logger.getLogger("rapbattle").warning("Не удалось прочитать URL распознавания речи.");
+        }
+        return null;
+    }
+
     public static synchronized String savedJudgeKey(JudgeProfile profile) {
         return get("judge.keyScope", "").equals(keyScope(profile)) ? savedKey : "";
     }
@@ -166,6 +191,10 @@ public final class RapSettings {
     }
 
     public static synchronized void saveJudge(JudgeProfile profile, String key) throws IOException {
+        saveJudge(profile, key, null);
+    }
+
+    public static synchronized void saveJudge(JudgeProfile profile, String key, String whisper) throws IOException {
         if (profile.mode() != JudgeProfile.Mode.RULES) {
             profile.address();
             if (profile.model().isBlank()) throw new IllegalArgumentException("Укажи название модели.");
@@ -174,8 +203,17 @@ public final class RapSettings {
             throw new IllegalArgumentException("Укажи имя переменной окружения без пробелов.");
         }
         if (!key.matches("[\\x21-\\x7e]*")) throw new IllegalArgumentException("В API-ключе есть недопустимые символы.");
+        if (whisper != null && !whisper.isBlank()) profile.transcriptionAddress();
         var edited = new Properties();
         edited.putAll(values);
+        if (whisper != null) {
+            if (!whisper.isBlank()) {
+                edited.setProperty("voice.mode", "judge-api");
+                edited.setProperty("voice.judgeModel", whisper.strip());
+            } else if (get("voice.mode", "").equals("judge-api")) {
+                edited.setProperty("voice.mode", "off");
+            }
+        }
         edited.setProperty("judge.mode", profile.mode().name().toLowerCase(java.util.Locale.ROOT));
         edited.setProperty("judge.connection", profile.connection().name().toLowerCase(java.util.Locale.ROOT));
         edited.setProperty("judge.provider", profile.connection().provider());
