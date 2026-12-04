@@ -164,6 +164,19 @@ public final class RapSettings {
             ? snapshot.getProperty("voice.judgeModel", "").strip() : "";
     }
 
+    public static VoiceApi sharedVoiceApi(JudgeProfile profile, String key, String model) {
+        String env = profile.keyEnv();
+        if (key.isEmpty() && !env.isBlank()) key = System.getenv().getOrDefault(env, "").strip();
+        return new VoiceApi(profile.transcriptionAddress(), model, key);
+    }
+
+    public static synchronized void saveMicrophone(String device) throws IOException {
+        var edited = new Properties();
+        edited.putAll(values);
+        edited.setProperty("voice.device", device);
+        write(edited);
+    }
+
     public static synchronized VoiceApi voiceApi() {
         try {
             if (get("voice.mode", "off").equals("judge-api")) {

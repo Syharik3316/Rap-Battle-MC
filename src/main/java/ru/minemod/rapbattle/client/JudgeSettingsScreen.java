@@ -2,6 +2,7 @@ package ru.minemod.rapbattle.client;
 
 import java.io.IOException;
 import java.util.EnumMap;
+import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -133,19 +134,24 @@ public final class JudgeSettingsScreen extends Screen {
         int third = (panelWidth - 8) / 3, actions = statusY() + 13;
         addRenderableWidget(Button.builder(Component.literal("Сохранить"), button -> save())
             .bounds(left, actions, third, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Тест API"), this::test)
+        addRenderableWidget(Button.builder(Component.literal(serverAdmin ? "Тест судьи" : "Тест API"), button -> test())
             .bounds(left + third + 4, actions, third, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Назад"), button -> onClose())
             .bounds(left + 2 * (third + 4), actions, third, 20).build());
         var commands = minecraft.getConnection() == null ? null : minecraft.getConnection().getCommands().getRoot().getChild("rapbattle");
         boolean canAdmin = !serverAdmin && commands != null && commands.getChild("judge") != null;
-        int musicWidth = canAdmin ? third : half;
-        addRenderableWidget(Button.builder(Component.literal("Музыка и записи"), button ->
-            minecraft.setScreen(new BattleOptionsScreen(this))).bounds(left, actions + 23, musicWidth, 20).build());
-        if (canAdmin) addRenderableWidget(Button.builder(Component.literal("Судья сервера"), button ->
-            minecraft.getConnection().sendCommand("rapbattle judge")).bounds(left+third+4, actions + 23, third, 20).build());
-        int resetX = canAdmin ? left+2*(third+4) : left+half+8;
-        var reset = addRenderableWidget(Button.builder(Component.literal("Сброс побед над мобами…"), button ->
+        int columns = serverAdmin ? 2 : canAdmin ? 4 : 3;
+        int itemWidth = (panelWidth - (columns - 1) * 4) / columns, gap = itemWidth + 4;
+        addRenderableWidget(Button.builder(Component.literal(canAdmin ? "Музыка" : "Музыка и записи"), button ->
+            minecraft.setScreen(new BattleOptionsScreen(this))).bounds(left, actions + 23, itemWidth, 20).build());
+        if (!serverAdmin) addRenderableWidget(Button.builder(Component.literal("Микрофон"), button ->
+            minecraft.setScreen(new MicrophoneScreen(this, whisperAccess(readDraft()))))
+            .bounds(left + gap, actions + 23, itemWidth, 20).build());
+        if (canAdmin) addRenderableWidget(Button.builder(Component.literal("Сервер"), button ->
+            minecraft.getConnection().sendCommand("rapbattle judge")).bounds(left + 2 * gap, actions + 23, itemWidth, 20).build())
+            .setTooltip(Tooltip.create(Component.literal("Судья сервера")));
+        int resetX = left + (columns - 1) * gap;
+        var reset = addRenderableWidget(Button.builder(Component.literal("Сброс побед…"), button ->
             minecraft.setScreen(new ConfirmScreen(confirmed -> {
                 if (confirmed && minecraft.player != null) BattleNetwork.resetMastery();
                 minecraft.setScreen(this);
@@ -215,7 +221,12 @@ public final class JudgeSettingsScreen extends Screen {
         return new JudgeProfile(mode, connection, draft.endpoint().strip(), draft.model().strip(), draft.keyEnv().strip(), criticism);
     }
 
-    private void test(Button button) {
+    private void test() {
+        if (!serverAdmin) {
+            Draft draft = readDraft();
+            minecraft.setScreen(new ApiDiagnosticsScreen(this, profile(draft), draft.key().strip(), whisperAccess(draft)));
+            return;
+        }
         if (mode == Mode.RULES) {
             error = "Выбери режим с LLM для проверки API.";
             return;
@@ -232,17 +243,16 @@ public final class JudgeSettingsScreen extends Screen {
             error = invalid.getMessage();
             return;
         }
-        if (serverAdmin) {
-            error = "Сервер ждёт вердикт по тестовому куплету…";
-            ru.minemod.rapbattle.OnlineNetwork.toServer(new ru.minemod.rapbattle.OnlineNetwork.AdminEdit(profile,draft.key().strip(),true));
-            return;
-        }
-        button.active = false;
-        error = "Ждём вердикт по тестовому куплету…";
-        BattleJudge.testConnection(profile, draft.key().strip()).thenAccept(result -> minecraft.execute(() -> {
-            error = result;
-            button.active = true;
-        }));
+        error = "Сервер ждёт вердикт по тестовому куплету…";
+        ru.minemod.rapbattle.OnlineNetwork.toServer(new ru.minemod.rapbattle.OnlineNetwork.AdminEdit(profile, draft.key().strip(), true));
+    }
+
+    private Supplier<RapSettings.VoiceApi> whisperAccess(Draft draft) {
+        String name = whisper.getValue().strip();
+        JudgeProfile profile = profile(draft);
+        if (name.isBlank() || profile.connection() != Connection.OPENAI)
+            return () -> RapSettings.get("voice.mode", "").equals("api") ? RapSettings.voiceApi() : null;
+        return () -> RapSettings.sharedVoiceApi(profile, draft.key().strip(), name);
     }
 
     @Override public void onClose() {

@@ -35,14 +35,21 @@ import ru.minemod.rapbattle.RapSettings;
 public final class VoiceInput implements AutoCloseable {
     interface Monitor { void samples(long start, int byteOffset, byte[] pcm); }
     private final Monitor monitor;
-    public VoiceInput() { this(null); }
+    private final String diagnosticDevice;
+    private volatile float inputLevel;
+    public VoiceInput() { this(null, false); }
     VoiceInput(Monitor monitor) { this(monitor, false); }
     VoiceInput(Monitor monitor, boolean practice) { this(monitor, practice, null); }
     VoiceInput(Monitor monitor, boolean practice, ru.minemod.rapbattle.JudgeTrace trace) {
+        this(monitor, practice, trace, null);
+    }
+    VoiceInput(String diagnosticDevice) { this(null, true, null, diagnosticDevice); }
+    private VoiceInput(Monitor monitor, boolean practice, ru.minemod.rapbattle.JudgeTrace trace, String diagnosticDevice) {
         this.monitor = monitor;
         this.practice = practice;
         this.trace = trace;
-        recording = !practice && RapSettings.battleOptions().recording();
+        this.diagnosticDevice = diagnosticDevice;
+        recording = diagnosticDevice != null || (!practice && RapSettings.battleOptions().recording());
     }
     private final boolean recording, practice;
     private final ru.minemod.rapbattle.JudgeTrace trace;
@@ -165,6 +172,27 @@ public final class VoiceInput implements AutoCloseable {
     }
 
     public String status() { return micStatus; }
+    float inputLevel() { return inputLevel; }
+
+    static java.util.List<String> microphoneNames() {
+        Thread thread = Thread.currentThread();
+        ClassLoader original = thread.getContextClassLoader();
+        try {
+            thread.setContextClassLoader(ClassLoader.getSystemClassLoader());
+            return java.util.Arrays.stream(AudioSystem.getMixerInfo())
+                .filter(info -> AudioSystem.getMixer(info).getTargetLineInfo().length > 0)
+                .map(Mixer.Info::getName).distinct().toList();
+        } finally {
+            thread.setContextClassLoader(original);
+        }
+    }
+
+    synchronized byte[] finishDiagnosticRecording() {
+        endTake();
+        var take = takes.remove(1);
+        current = null;
+        return take == null || take.recorded == null ? new byte[0] : take.recorded;
+    }
 
     /** Words actually recognised in this take. Timing within individual lines is unknown. */
     public synchronized String heardVerse(int round) {
@@ -286,15 +314,18 @@ public final class VoiceInput implements AutoCloseable {
         }
     }
 
-    private static TargetDataLine openMicrophone() throws LineUnavailableException {
-        String selection = RapSettings.get("voice.device", "").toLowerCase(java.util.Locale.ROOT);
+    private static TargetDataLine openMicrophone(String selection) throws LineUnavailableException {
         Mixer.Info chosen = null;
         if (!selection.isEmpty()) {
+            String filter = selection.toLowerCase(java.util.Locale.ROOT);
             for (Mixer.Info info : AudioSystem.getMixerInfo()) {
-                if (info.getName().toLowerCase(java.util.Locale.ROOT).contains(selection)
+                if (info.getName().toLowerCase(java.util.Locale.ROOT).contains(filter)
                         && AudioSystem.getMixer(info).getTargetLineInfo().length > 0) {
-                    chosen = info;
-                    break;
+                    if (chosen == null) chosen = info;
+                    if (info.getName().equalsIgnoreCase(selection)) {
+                        chosen = info;
+                        break;
+                    }
                 }
             }
             if (chosen == null) throw new LineUnavailableException("Selected input not found");
@@ -316,7 +347,8 @@ public final class VoiceInput implements AutoCloseable {
     }
 
     private void readMicrophone() {
-        try (TargetDataLine line = openMicrophone()) {
+        String selection = diagnosticDevice == null ? RapSettings.get("voice.device", "") : diagnosticDevice;
+        try (TargetDataLine line = openMicrophone(selection)) {
             device = line;
             if (closed) return;
             AudioFormat format = line.getFormat();
@@ -328,6 +360,12 @@ public final class VoiceInput implements AutoCloseable {
             micStatus = "Микрофон включён";
             while (!closed) {
                 if (line.read(raw, 0, raw.length) != raw.length) break;
+                if (diagnosticDevice != null) {
+                    int peak = 0;
+                    for (int pos = 0; pos < raw.length; pos += stride)
+                        peak = Math.max(peak, Math.abs(readSample(raw, pos, stride)));
+                    inputLevel = Math.max(peak / 32768f, inputLevel * .84f);
+                }
                 // Account for buffered samples when the capture thread was scheduled late.
                 long end = System.nanoTime() - (long) line.available() * 1_000_000_000L / (rate * stride);
                 synchronized (this) {
@@ -339,8 +377,7 @@ public final class VoiceInput implements AutoCloseable {
                         int to = boundary(t.end - begin);
                         for (int i = from; i < to; i++) {
                             int pos = i * (rate / 50) / VoiceMeter.FRAME * stride;
-                            int left = (raw[pos] & 255) | raw[pos + 1] << 8;
-                            int value = stride == 2 ? left : (left + ((raw[pos + 2] & 255) | raw[pos + 3] << 8)) / 2;
+                            int value = readSample(raw, pos, stride);
                             mono[i] = (short) value;
                             if (t.pcm != null) {
                                 t.pcm.write(value);
@@ -365,13 +402,25 @@ public final class VoiceInput implements AutoCloseable {
             if (!closed) micStatus = "Микрофон отключён";
         } catch (RuntimeException | LineUnavailableException error) {
             if (!closed) {
-                micStatus = "Микрофон недоступен";
+                if (diagnosticDevice != null && "Selected input not found".equals(error.getMessage())) {
+                    micStatus = "Выбранный микрофон не найден";
+                } else if (diagnosticDevice != null && error instanceof SecurityException) {
+                    micStatus = "Нет доступа к микрофону";
+                } else {
+                    micStatus = "Микрофон недоступен";
+                }
                 java.util.logging.Logger.getLogger("rapbattle").log(
                         java.util.logging.Level.WARNING, "Could not open Minecraft microphone", error);
             }
         } finally {
             device = null;
+            inputLevel = 0;
         }
+    }
+
+    private static int readSample(byte[] raw, int pos, int stride) {
+        int left = (short) ((raw[pos] & 255) | raw[pos + 1] << 8);
+        return stride == 2 ? left : (left + (short) ((raw[pos + 2] & 255) | raw[pos + 3] << 8)) / 2;
     }
 
     private static int boundary(long delta) {
@@ -399,7 +448,7 @@ public final class VoiceInput implements AutoCloseable {
         if (line != null) line.close();
     }
 
-    private static String local(byte[] wav, boolean preview, java.util.List<PunchClip.Span> spans) throws Exception {
+    static String local(byte[] wav, boolean preview, java.util.List<PunchClip.Span> spans) throws Exception {
         Path recording = Files.createTempFile("rapbattle-", ".wav");
         Path result = Path.of(recording + ".txt");
         Process recognizer = null;
@@ -455,7 +504,7 @@ public final class VoiceInput implements AutoCloseable {
         if (!key.isEmpty()) request.header("Authorization", "Bearer " + key);
         HttpResponse<String> reply = HTTP.send(request.POST(body).build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        if (reply.statusCode() / 100 != 2) throw new IOException("HTTP " + reply.statusCode());
+        if (reply.statusCode() / 100 != 2) throw new VoiceApiFailure(reply.statusCode(), reply.body());
         var data = JsonParser.parseString(reply.body()).getAsJsonObject();
         if (spans != null && data.has("segments") && data.get("segments").isJsonArray()) {
             try {
@@ -466,7 +515,27 @@ public final class VoiceInput implements AutoCloseable {
                 }
             } catch (RuntimeException ignored) { spans.clear(); }
         }
-        return data.get("text").getAsString();
+        var text = data.get("text");
+        if (text == null || !text.isJsonPrimitive() || !text.getAsJsonPrimitive().isString())
+            throw new IllegalStateException("Missing transcription text");
+        return text.getAsString();
+    }
+
+    static final class VoiceApiFailure extends IOException {
+        private final String detail;
+
+        VoiceApiFailure(int status, String body) {
+            super("HTTP " + status);
+            detail = switch (status) {
+                case 400 -> body.contains("model_not_found") ? "модель не найдена у провайдера" : "API отклонил параметры записи";
+                case 401, 403 -> "проверь API-ключ и доступ к модели";
+                case 404, 405 -> "у провайдера недоступен /audio/transcriptions";
+                case 429 -> "лимит запросов или исчерпана квота";
+                default -> status >= 500 ? "ошибка на стороне провайдера" : "API отклонил запись";
+            };
+        }
+
+        String detail() { return getMessage() + " · " + detail; }
     }
 }
 
